@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: 'Fredoka', ui-rounded, 'Hiragino Maru Gothic ProN', system-ui, sans-serif;
+  --font-body: 'Nunito', ui-rounded, system-ui, -apple-system, sans-serif;
+  --cafe-cream: #FFF8EC;
+  --cafe-ivory: #F5EBD6;
+  --cafe-wood: #C88A52;
+  --cafe-oak: #6E4325;
+  --cafe-espresso: #3D2415;
+  --cafe-sage: #6A996F;
+  --cafe-leaf: #4F8456;
+  --cafe-coral: #E46C55;
+  --cafe-amber: #E99B3C;
+  --cafe-sky: #73B3DA;
+  --cafe-butter: #F6CF65;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #DCEEF8;
+  color: var(--cafe-espresso);
+  font-family: var(--font-body);
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cafe-panel {
+  background-color: rgba(255, 248, 236, 0.94);
+  border: 2px solid #D9C3A3;
+  box-shadow: 0 6px 0 rgba(110, 67, 37, 0.14), 0 12px 24px rgba(61, 36, 21, 0.14);
+}
+
+.cafe-btn {
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.cafe-btn:active {
+  transform: translateY(2px) scale(0.97);
+}
+
+.cafe-btn:focus-visible {
+  outline: 3px solid #E99B3C;
+  outline-offset: 2px;
+}
+
+.joystick-zone {
+  touch-action: none;
+}

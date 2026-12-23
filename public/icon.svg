@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#F7EFE2"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#4F7F56" stroke-width="18"/>
+  <!-- Warm saucer -->
+  <ellipse cx="256" cy="378" rx="138" ry="38" fill="#FFF9EE" stroke="#3D2415" stroke-width="16"/>
+  <!-- Cafe mug body -->
+  <path d="M148 206 H334 L318 344 C314 366, 286 378, 241 378 C196 378, 168 366, 164 344 Z" fill="#FFF9EE" stroke="#3D2415" stroke-width="16" stroke-linejoin="round"/>
+  <!-- Handle -->
+  <path d="M332 232 C394 232, 398 326, 326 326" fill="none" stroke="#3D2415" stroke-width="20" stroke-linecap="round"/>
+  <path d="M332 232 C386 232, 389 318, 327 318" fill="none" stroke="#FFF9EE" stroke-width="8" stroke-linecap="round"/>
+  <!-- Sage band -->
+  <path d="M156 266 H326 L321 312 H161 Z" fill="#4F7F56"/>
+  <!-- Coffee top -->
+  <ellipse cx="241" cy="206" rx="93" ry="26" fill="#8B5A34" stroke="#3D2415" stroke-width="14"/>
+  <!-- Latte art heart -->
+  <path d="M241 218 C222 204, 214 196, 224 188 C231 182, 238 188, 241 193 C244 188, 251 182, 258 188 C268 196, 260 204, 241 218 Z" fill="#FFF8EC"/>
+  <!-- Cozy steam curls -->
+  <path d="M196 154 C180 132, 212 118, 196 96" fill="none" stroke="#E46C55" stroke-width="14" stroke-linecap="round"/>
+  <path d="M244 148 C228 122, 260 108, 244 82" fill="none" stroke="#E46C55" stroke-width="14" stroke-linecap="round"/>
+  <path d="M292 154 C276 132, 308 118, 292 96" fill="none" stroke="#E46C55" stroke-width="14" stroke-linecap="round"/>
+</svg>

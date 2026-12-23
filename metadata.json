@@ -1,0 +1,6 @@
+{
+  "name": "Cozy Cafe Simulator",
+  "description": "A bright, colorful stylized 3D isometric cafe cooking and restaurant management game for mobile and desktop browsers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
