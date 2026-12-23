@@ -353,7 +353,7 @@ test('economy, variety bonus, rent, menu toggles, and upgrades behave accurately
   assert.equal(failedUnlock.money, 100);
 
   // Upgrade scaling & cap at Lv 3
-  let money = 1000;
+  let money = 2500;
   let upgrades = defaultUpgrades();
   const baseStats = getEffectiveStats(upgrades);
   for (let i = 0; i < 3; i++) {
@@ -522,3 +522,215 @@ test('Food Critic pays 2x for fresh dishes and $0 for burnt dishes', () => {
   assert.equal(calculateOrderPayment('plated_burnt', 0.85, 'solo'), ECONOMY.burntSteakPrice);
   assert.equal(calculateOrderPayment('plated_burnt', 0.85, 'critic'), 0);
 });
+
+test('combo streak bonus tiers scale accurately', async () => {
+  const { getComboBonusTip } = await import('./rules');
+  assert.equal(getComboBonusTip(0), 0);
+  assert.equal(getComboBonusTip(1), 0);
+  assert.equal(getComboBonusTip(2), 2);
+  assert.equal(getComboBonusTip(3), 2);
+  assert.equal(getComboBonusTip(4), 5);
+  assert.equal(getComboBonusTip(5), 5);
+  assert.equal(getComboBonusTip(6), 9);
+  assert.equal(getComboBonusTip(10), 9);
+});
+
+test('star rating clamps cleanly to [1.0, 5.0] and rounds to two decimals', async () => {
+  const { updateStarRating } = await import('./rules');
+  assert.equal(updateStarRating(3.0, 0.123), 3.12);
+  assert.equal(updateStarRating(4.95, 0.3), 5.0);
+  assert.equal(updateStarRating(1.05, -0.5), 1.0);
+});
+
+test('daily events and dish bonuses resolve deterministically and ignore burnt food', async () => {
+  const { getDailyEvent, getEventDishBonus } = await import('./rules');
+
+  const d1 = getDailyEvent(1, ['fried_steak']);
+  assert.equal(d1.id, 'cozy_opening');
+  assert.equal(getEventDishBonus(d1, 'plated_steak', 'solo'), 0);
+
+  const d2Latte = getDailyEvent(2, ['fried_steak', 'house_latte']);
+  assert.equal(d2Latte.id, 'coffee_morning');
+  assert.equal(getEventDishBonus(d2Latte, 'house_latte', 'solo'), 5);
+  assert.equal(getEventDishBonus(d2Latte, 'plated_steak', 'solo'), 0);
+
+  const d3Steak = getDailyEvent(3, ['fried_steak']);
+  assert.equal(d3Steak.id, 'steak_festival');
+  assert.equal(getEventDishBonus(d3Steak, 'plated_steak', 'solo'), 6);
+  assert.equal(getEventDishBonus(d3Steak, 'plated_garlic_steak', 'solo'), 6);
+  assert.equal(getEventDishBonus(d3Steak, 'plated_burnt', 'solo'), 0);
+
+  const d4Critic = getDailyEvent(4, ['fried_steak']);
+  assert.equal(d4Critic.id, 'critic_day');
+  assert.equal(getEventDishBonus(d4Critic, 'plated_steak', 'critic'), 10);
+  assert.equal(getEventDishBonus(d4Critic, 'plated_burnt', 'critic'), 0);
+
+  const d5Sweet = getDailyEvent(5, ['fried_steak', 'berry_cake']);
+  assert.equal(d5Sweet.id, 'sweet_afternoon');
+  assert.equal(getEventDishBonus(d5Sweet, 'berry_cake', 'solo'), 8);
+});
+
+test('daily missions generate 3 entries and claim each completion reward once', async () => {
+  const { advanceMissions, generateDailyMissions } = await import('./rules');
+  const missions = generateDailyMissions(1, ['fried_steak']);
+  assert.equal(missions.length, 3);
+  assert.equal(missions[0].kind, 'serve_total');
+  assert.equal(missions[1].kind, 'reach_combo');
+  assert.equal(missions[2].kind, 'clear_plates');
+
+  const firstClear = advanceMissions(missions, { type: 'cleared_plate' });
+  assert.equal(firstClear.length, 0);
+  const secondClear = advanceMissions(missions, { type: 'cleared_plate' });
+  assert.equal(secondClear.length, 1);
+  assert.equal(secondClear[0].id, missions[2].id);
+  // Subsequent clear does not double-claim
+  const thirdClear = advanceMissions(missions, { type: 'cleared_plate' });
+  assert.equal(thirdClear.length, 0);
+
+  const comboHit = advanceMissions(missions, {
+    type: 'served',
+    dish: 'fried_steak',
+    isRush: false,
+    comboStreak: 2,
+  });
+  assert.ok(comboHit.some((m) => m.kind === 'reach_combo'));
+});
+
+test('staff hiring, active toggle, and daily wages behave accurately', async () => {
+  const { defaultStaff, getDailyStaffWages, purchaseStaff, toggleStaffActive } = await import('./rules');
+  let staff = defaultStaff();
+  assert.equal(getDailyStaffWages(staff), 0);
+
+  // Cannot hire without enough money
+  const failHire = purchaseStaff(200, staff, 'busser');
+  assert.equal(failHire.ok, false);
+  assert.equal(failHire.money, 200);
+
+  // Hire busser ($420, $35/day)
+  const hiredBusser = purchaseStaff(500, staff, 'busser');
+  assert.equal(hiredBusser.ok, true);
+  assert.equal(hiredBusser.money, 80);
+  staff = hiredBusser.staff;
+  assert.equal(getDailyStaffWages(staff), 35);
+
+  // Toggling busser off stops charging wages
+  staff = toggleStaffActive(staff, 'busser');
+  assert.equal(staff.busser.active, false);
+  assert.equal(getDailyStaffWages(staff), 0);
+
+  // Toggling unhired barista does nothing
+  staff = toggleStaffActive(staff, 'barista');
+  assert.equal(staff.barista.hired, false);
+});
+
+test('cafe customization sanitizes names and buys/toggles themes and decor', async () => {
+  const {
+    defaultCustomization,
+    sanitizeCafeName,
+    selectOrBuyAwningTheme,
+    selectOrBuyFloorTheme,
+    selectOrBuyWallTheme,
+    toggleOrBuyDecor,
+  } = await import('./rules');
+
+  assert.equal(sanitizeCafeName('   '), 'COZY CAFE');
+  assert.equal(sanitizeCafeName('luna  cafe!!'), 'LUNA CAFE');
+  assert.equal(sanitizeCafeName('a very long cafe name over limit').length, 18);
+
+  let cust = defaultCustomization();
+  // Buy wall theme
+  const failWall = selectOrBuyWallTheme(10, cust, 'terracotta_sun');
+  assert.equal(failWall.ok, false);
+
+  const buyWall = selectOrBuyWallTheme(200, cust, 'terracotta_sun');
+  assert.equal(buyWall.ok, true);
+  assert.equal(buyWall.purchased, true);
+  cust = buyWall.customization;
+  const afterBuyMoney = buyWall.money;
+
+  // Re-selecting already unlocked theme is free
+  const reselWall = selectOrBuyWallTheme(afterBuyMoney, cust, 'matcha_cream');
+  assert.equal(reselWall.ok, true);
+  assert.equal(reselWall.purchased, false);
+  assert.equal(reselWall.money, afterBuyMoney);
+
+  // Awning and floor purchases
+  const buyAwning = selectOrBuyAwningTheme(200, cust, 'matcha_stripe');
+  assert.equal(buyAwning.ok, true);
+  assert.equal(buyAwning.purchased, true);
+  cust = buyAwning.customization;
+
+  const buyFloor = selectOrBuyFloorTheme(300, cust, 'checker_retro');
+  assert.equal(buyFloor.ok, true);
+  assert.equal(buyFloor.purchased, true);
+  cust = buyFloor.customization;
+
+  // Decor buy & toggle on/off for free
+  const buyDecor = toggleOrBuyDecor(200, cust, 'string_lights');
+  assert.equal(buyDecor.ok, true);
+  assert.equal(buyDecor.purchased, true);
+  assert.ok(buyDecor.customization.activeDecor.includes('string_lights'));
+  cust = buyDecor.customization;
+
+  const toggleOff = toggleOrBuyDecor(buyDecor.money, cust, 'string_lights');
+  assert.equal(toggleOff.ok, true);
+  assert.equal(toggleOff.purchased, false);
+  assert.equal(toggleOff.customization.activeDecor.includes('string_lights'), false);
+});
+
+test('cafe expansions unlock patio and east wing, scale seats & pacing, and allow clean pathfinding', async () => {
+  const { defaultExpansions, getActiveSeats, getDayPacing, purchaseExpansion } = await import('./rules');
+  const stations = createInitialStations();
+
+  let exp = defaultExpansions();
+  assert.equal(getActiveSeats(exp).length, 8);
+  assert.equal(getDayPacing(1, false, exp).maxCustomers, 2);
+
+  // Insufficient funds fails cleanly
+  const failPatio = purchaseExpansion(200, exp, 'patio');
+  assert.equal(failPatio.ok, false);
+  assert.equal(failPatio.expansions.patio, false);
+
+  // Buy Outdoor Patio ($480)
+  const buyPatio = purchaseExpansion(1500, exp, 'patio');
+  assert.equal(buyPatio.ok, true);
+  assert.equal(buyPatio.money, 1020);
+  assert.equal(buyPatio.expansions.patio, true);
+  exp = buyPatio.expansions;
+  assert.equal(getActiveSeats(exp).length, 12);
+  assert.equal(getDayPacing(1, false, exp).maxCustomers, 4);
+
+  // Re-buying patio fails cleanly
+  assert.equal(purchaseExpansion(1020, exp, 'patio').ok, false);
+
+  // Buy East Dining Wing ($850)
+  const buyWing = purchaseExpansion(1020, exp, 'east_wing');
+  assert.equal(buyWing.ok, true);
+  assert.equal(buyWing.money, 170);
+  assert.equal(buyWing.expansions.eastWing, true);
+  exp = buyWing.expansions;
+  assert.equal(getActiveSeats(exp).length, 16);
+  assert.equal(getDayPacing(3, true, exp).maxCustomers, ECONOMY.maxActiveCustomers + 5);
+
+  const obstacles = buildStaticObstacles(stations, exp);
+  // Pathfinding from inside kitchen & entrance door must cleanly reach every one of the 16 seats
+  for (const seat of getActiveSeats(exp)) {
+    const path = findPath(ROOM_BOUNDS.doorX, 4.9, seat.standX, seat.standZ, obstacles, 0.34, exp);
+    assert.ok(path.length > 0, `expected path to ${seat.id}`);
+    const last = path[path.length - 1];
+    assert.ok(
+      Math.hypot(last.x - seat.standX, last.z - seat.standZ) < 0.6,
+      `path end should reach ${seat.id} (got ${last.x},${last.z} vs ${seat.standX},${seat.standZ})`,
+    );
+  }
+
+  // Player walking inside East Wing can go past old x=6.75 wall up to expandedMaxX
+  const eastPos = resolveActorPosition(9.5, 0.5, ECONOMY.playerRadius, obstacles, false, exp);
+  assert.ok(eastPos.x > 8.5, 'player should move freely inside East Wing');
+
+  // Player stepping through front door onto Patio reaches patio Z smoothly
+  const doorStep = resolveActorPosition(ROOM_BOUNDS.doorX, 6.2, ECONOMY.playerRadius, obstacles, false, exp);
+  assert.ok(doorStep.z > 5.7, 'player should step cleanly through front door onto Patio');
+});
+
+

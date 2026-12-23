@@ -1,12 +1,29 @@
 import {
+  AWNING_THEMES,
+  DECOR_CATALOG,
+  EAST_WING_SEATS,
   ECONOMY,
+  EXPANSION_CATALOG,
+  FLOOR_THEMES,
+  INITIAL_SEATS,
   ITEM_LABELS,
   MENU_CATALOG,
   MENU_LABELS,
+  PATIO_SEATS,
   ROOM_BOUNDS,
+  STAFF_CATALOG,
   UPGRADE_CATALOG,
+  WALL_THEMES,
+  type AwningThemeId,
+  type CafeCustomization,
+  type CafeExpansions,
   type CustomerData,
   type CustomerKind,
+  type DailyEventDef,
+  type DailyMission,
+  type DecorId,
+  type ExpansionId,
+  type FloorThemeId,
   type FoodState,
   type GridPoint,
   type HeldItem,
@@ -15,9 +32,12 @@ import {
   type PersistedProgress,
   type RectObstacle,
   type SeatDef,
+  type StaffId,
+  type StaffRoster,
   type StationData,
   type UpgradeId,
   type UpgradeLevels,
+  type WallThemeId,
 } from './types';
 
 export interface EffectiveStats {
@@ -130,6 +150,7 @@ export function resolveActorPosition(
   radius: number,
   obstacles: RectObstacle[],
   allowOutsideDoor = false,
+  expansions: CafeExpansions = { patio: false, eastWing: false },
 ): { x: number; z: number } {
   let rx = x;
   let rz = z;
@@ -163,13 +184,24 @@ export function resolveActorPosition(
     }
   }
 
-  rx = clamp(rx, ROOM_BOUNDS.minX + radius * 0.5, ROOM_BOUNDS.maxX - radius * 0.5);
-
+  const maxRoomX = expansions.eastWing ? ROOM_BOUNDS.expandedMaxX : ROOM_BOUNDS.maxX;
   const inDoorBand = Math.abs(rx - ROOM_BOUNDS.doorX) < 0.85;
-  if (allowOutsideDoor && inDoorBand) {
-    rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, ROOM_BOUNDS.outsideZ + 0.6);
+
+  if (expansions.patio && rz > ROOM_BOUNDS.maxZ + 0.1) {
+    // Player/staff/customers on front patio terrace
+    rx = clamp(rx, ROOM_BOUNDS.patioMinX + radius * 0.5, ROOM_BOUNDS.patioMaxX - radius * 0.5);
+    const maxPatioZ = allowOutsideDoor && inDoorBand ? ROOM_BOUNDS.outsideZ + 0.6 : ROOM_BOUNDS.patioMaxZ - radius * 0.5;
+    rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, maxPatioZ);
   } else {
-    rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, ROOM_BOUNDS.maxZ - radius * 0.5);
+    rx = clamp(rx, ROOM_BOUNDS.minX + radius * 0.5, maxRoomX - radius * 0.5);
+    if (allowOutsideDoor && inDoorBand) {
+      rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, ROOM_BOUNDS.outsideZ + 0.6);
+    } else if (expansions.patio && inDoorBand) {
+      // Allow walking cleanly out through the open front door onto the patio
+      rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, ROOM_BOUNDS.patioMaxZ - radius * 0.5);
+    } else {
+      rz = clamp(rz, ROOM_BOUNDS.minZ + radius * 0.5, ROOM_BOUNDS.maxZ - radius * 0.5);
+    }
   }
 
   return { x: rx, z: rz };
@@ -1211,20 +1243,25 @@ export function findNearestInteraction(
 }
 
 /**
- * Simple, rock-solid A* pathfinding on a 0.5m grid covering the cafe room and door exit.
+ * Simple, rock-solid A* pathfinding on a 0.5m grid covering the cafe room, patio, east wing, and door exit.
  */
 const GRID_STEP = 0.5;
 const GRID_MIN_X = -6.5;
-const GRID_MAX_X = 6.5;
 const GRID_MIN_Z = -5.0;
-const GRID_MAX_Z = 7.5;
-const GRID_W = Math.round((GRID_MAX_X - GRID_MIN_X) / GRID_STEP) + 1;
-const GRID_H = Math.round((GRID_MAX_Z - GRID_MIN_Z) / GRID_STEP) + 1;
 
-function worldToGrid(x: number, z: number): { gx: number; gz: number } {
+function getGridDims(expansions: CafeExpansions): { gridW: number; gridH: number } {
+  const maxX = expansions.eastWing ? 10.5 : 6.5;
+  const maxZ = expansions.patio ? 9.5 : 7.5;
   return {
-    gx: clamp(Math.round((x - GRID_MIN_X) / GRID_STEP), 0, GRID_W - 1),
-    gz: clamp(Math.round((z - GRID_MIN_Z) / GRID_STEP), 0, GRID_H - 1),
+    gridW: Math.round((maxX - GRID_MIN_X) / GRID_STEP) + 1,
+    gridH: Math.round((maxZ - GRID_MIN_Z) / GRID_STEP) + 1,
+  };
+}
+
+function worldToGrid(x: number, z: number, gridW: number, gridH: number): { gx: number; gz: number } {
+  return {
+    gx: clamp(Math.round((x - GRID_MIN_X) / GRID_STEP), 0, gridW - 1),
+    gz: clamp(Math.round((z - GRID_MIN_Z) / GRID_STEP), 0, gridH - 1),
   };
 }
 
@@ -1240,11 +1277,22 @@ function isCellBlocked(
   gz: number,
   obstacles: RectObstacle[],
   padding: number,
+  expansions: CafeExpansions,
 ): boolean {
   const { x, z } = gridToWorld(gx, gz);
-  // Outside the front wall (z > 5.05): only allow door corridor
-  if (z > 5.05 && Math.abs(x - ROOM_BOUNDS.doorX) > 0.72) {
-    return true;
+  if (!expansions.patio) {
+    // Outside the front wall (z > 5.05): only allow door corridor
+    if (z > 5.05 && Math.abs(x - ROOM_BOUNDS.doorX) > 0.72) {
+      return true;
+    }
+  } else {
+    // Keep within patio width & curb unless walking through street entrance corridor
+    if (z > 5.85 && (x < ROOM_BOUNDS.patioMinX + 0.15 || x > ROOM_BOUNDS.patioMaxX - 0.15)) {
+      return true;
+    }
+    if (z > 8.9 && Math.abs(x - ROOM_BOUNDS.doorX) > 0.75) {
+      return true;
+    }
   }
   for (const o of obstacles) {
     if (
@@ -1266,20 +1314,22 @@ export function findPath(
   goalZ: number,
   obstacles: RectObstacle[],
   padding = 0.36,
+  expansions: CafeExpansions = { patio: false, eastWing: false },
 ): GridPoint[] {
-  const start = worldToGrid(startX, startZ);
-  let goal = worldToGrid(goalX, goalZ);
+  const { gridW, gridH } = getGridDims(expansions);
+  const start = worldToGrid(startX, startZ, gridW, gridH);
+  let goal = worldToGrid(goalX, goalZ, gridW, gridH);
 
   // If goal cell is blocked, pick closest unblocked neighbor
-  if (isCellBlocked(goal.gx, goal.gz, obstacles, padding)) {
+  if (isCellBlocked(goal.gx, goal.gz, obstacles, padding, expansions)) {
     let found = false;
     let bestD = Infinity;
     const orig = { ...goal };
     for (let dz = -2; dz <= 2; dz++) {
       for (let dx = -2; dx <= 2; dx++) {
-        const nx = clamp(orig.gx + dx, 0, GRID_W - 1);
-        const nz = clamp(orig.gz + dz, 0, GRID_H - 1);
-        if (!isCellBlocked(nx, nz, obstacles, padding)) {
+        const nx = clamp(orig.gx + dx, 0, gridW - 1);
+        const nz = clamp(orig.gz + dz, 0, gridH - 1);
+        if (!isCellBlocked(nx, nz, obstacles, padding, expansions)) {
           const d = dx * dx + dz * dz;
           if (d < bestD) {
             bestD = d;
@@ -1294,7 +1344,7 @@ export function findPath(
     }
   }
 
-  const key = (gx: number, gz: number) => gz * GRID_W + gx;
+  const key = (gx: number, gz: number) => gz * gridW + gx;
   const startK = key(start.gx, start.gz);
   const goalK = key(goal.gx, goal.gz);
 
@@ -1319,7 +1369,7 @@ export function findPath(
   ];
 
   let iter = 0;
-  while (open.length > 0 && iter < 850) {
+  while (open.length > 0 && iter < 1500) {
     iter++;
     let bestIdx = 0;
     let bestF = fScore.get(open[0]) ?? Infinity;
@@ -1336,8 +1386,8 @@ export function findPath(
       const path: GridPoint[] = [];
       let cur: number | undefined = current;
       while (cur !== undefined && cur !== startK) {
-        const cx = cur % GRID_W;
-        const cz = Math.floor(cur / GRID_W);
+        const cx = cur % gridW;
+        const cz = Math.floor(cur / gridW);
         path.push(gridToWorld(cx, cz));
         cur = cameFrom.get(cur);
       }
@@ -1355,21 +1405,21 @@ export function findPath(
     openSet.delete(current);
     closed.add(current);
 
-    const cx = current % GRID_W;
-    const cz = Math.floor(current / GRID_W);
+    const cx = current % gridW;
+    const cz = Math.floor(current / gridW);
 
     for (const [dx, dz, cost] of dirs) {
       const nx = cx + dx;
       const nz = cz + dz;
-      if (nx < 0 || nx >= GRID_W || nz < 0 || nz >= GRID_H) continue;
+      if (nx < 0 || nx >= gridW || nz < 0 || nz >= gridH) continue;
       const nk = key(nx, nz);
       if (closed.has(nk)) continue;
-      if (nk !== goalK && isCellBlocked(nx, nz, obstacles, padding)) continue;
+      if (nk !== goalK && isCellBlocked(nx, nz, obstacles, padding, expansions)) continue;
       // Prevent corner cutting
       if (dx !== 0 && dz !== 0) {
         if (
-          isCellBlocked(cx + dx, cz, obstacles, padding) ||
-          isCellBlocked(cx, cz + dz, obstacles, padding)
+          isCellBlocked(cx + dx, cz, obstacles, padding, expansions) ||
+          isCellBlocked(cx, cz + dz, obstacles, padding, expansions)
         ) {
           continue;
         }
@@ -1390,6 +1440,419 @@ export function findPath(
   return [{ x: goalX, z: goalZ }];
 }
 
+export function defaultStaff(): StaffRoster {
+  return {
+    busser: { hired: false, active: false },
+    barista: { hired: false, active: false },
+  };
+}
+
+export function getDailyStaffWages(staff: StaffRoster): number {
+  let total = 0;
+  for (const s of STAFF_CATALOG) {
+    if (staff[s.id]?.hired && staff[s.id]?.active) {
+      total += s.dailyWage;
+    }
+  }
+  return total;
+}
+
+export function purchaseStaff(
+  money: number,
+  staff: StaffRoster,
+  staffId: StaffId,
+): { ok: boolean; money: number; staff: StaffRoster } {
+  const entry = STAFF_CATALOG.find((s) => s.id === staffId);
+  if (!entry || staff[staffId]?.hired || money < entry.hireCost) {
+    return { ok: false, money, staff };
+  }
+  return {
+    ok: true,
+    money: money - entry.hireCost,
+    staff: {
+      ...staff,
+      [staffId]: { hired: true, active: true },
+    },
+  };
+}
+
+export function toggleStaffActive(staff: StaffRoster, staffId: StaffId): StaffRoster {
+  if (!staff[staffId]?.hired) return staff;
+  return {
+    ...staff,
+    [staffId]: { ...staff[staffId], active: !staff[staffId].active },
+  };
+}
+
+export function defaultExpansions(): CafeExpansions {
+  return { patio: false, eastWing: false };
+}
+
+export function getActiveSeats(expansions: CafeExpansions): SeatDef[] {
+  const list: SeatDef[] = INITIAL_SEATS.map((s) => ({ ...s, occupiedBy: null, dirtyPlate: false }));
+  if (expansions.patio) {
+    for (const s of PATIO_SEATS) {
+      list.push({ ...s, occupiedBy: null, dirtyPlate: false });
+    }
+  }
+  if (expansions.eastWing) {
+    for (const s of EAST_WING_SEATS) {
+      list.push({ ...s, occupiedBy: null, dirtyPlate: false });
+    }
+  }
+  return list;
+}
+
+export function purchaseExpansion(
+  money: number,
+  expansions: CafeExpansions,
+  id: ExpansionId,
+): { ok: boolean; money: number; expansions: CafeExpansions } {
+  const entry = EXPANSION_CATALOG.find((e) => e.id === id);
+  if (!entry) return { ok: false, money, expansions };
+  const owned = id === 'patio' ? expansions.patio : expansions.eastWing;
+  if (owned || money < entry.cost) {
+    return { ok: false, money, expansions };
+  }
+  return {
+    ok: true,
+    money: money - entry.cost,
+    expansions: {
+      patio: id === 'patio' ? true : expansions.patio,
+      eastWing: id === 'east_wing' ? true : expansions.eastWing,
+    },
+  };
+}
+
+export function defaultCustomization(): CafeCustomization {
+  return {
+    cafeName: 'COZY CAFE',
+    wallTheme: 'matcha_cream',
+    awningTheme: 'coral_classic',
+    floorTheme: 'honey_oak',
+    unlockedWallThemes: ['matcha_cream'],
+    unlockedAwningThemes: ['coral_classic'],
+    unlockedFloorThemes: ['honey_oak'],
+    unlockedDecor: [],
+    activeDecor: [],
+  };
+}
+
+export function sanitizeCafeName(name: string): string {
+  const cleaned = name.replace(/[^\w\s&'-]/g, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'COZY CAFE';
+  return cleaned.slice(0, 18).toUpperCase();
+}
+
+export function selectOrBuyWallTheme(
+  money: number,
+  cust: CafeCustomization,
+  id: WallThemeId,
+): { ok: boolean; money: number; customization: CafeCustomization; purchased: boolean } {
+  const entry = WALL_THEMES.find((t) => t.id === id);
+  if (!entry) return { ok: false, money, customization: cust, purchased: false };
+  if (cust.unlockedWallThemes.includes(id)) {
+    return { ok: true, money, customization: { ...cust, wallTheme: id }, purchased: false };
+  }
+  if (money < entry.cost) return { ok: false, money, customization: cust, purchased: false };
+  return {
+    ok: true,
+    money: money - entry.cost,
+    purchased: true,
+    customization: {
+      ...cust,
+      wallTheme: id,
+      unlockedWallThemes: [...cust.unlockedWallThemes, id],
+    },
+  };
+}
+
+export function selectOrBuyAwningTheme(
+  money: number,
+  cust: CafeCustomization,
+  id: AwningThemeId,
+): { ok: boolean; money: number; customization: CafeCustomization; purchased: boolean } {
+  const entry = AWNING_THEMES.find((t) => t.id === id);
+  if (!entry) return { ok: false, money, customization: cust, purchased: false };
+  if (cust.unlockedAwningThemes.includes(id)) {
+    return { ok: true, money, customization: { ...cust, awningTheme: id }, purchased: false };
+  }
+  if (money < entry.cost) return { ok: false, money, customization: cust, purchased: false };
+  return {
+    ok: true,
+    money: money - entry.cost,
+    purchased: true,
+    customization: {
+      ...cust,
+      awningTheme: id,
+      unlockedAwningThemes: [...cust.unlockedAwningThemes, id],
+    },
+  };
+}
+
+export function selectOrBuyFloorTheme(
+  money: number,
+  cust: CafeCustomization,
+  id: FloorThemeId,
+): { ok: boolean; money: number; customization: CafeCustomization; purchased: boolean } {
+  const entry = FLOOR_THEMES.find((t) => t.id === id);
+  if (!entry) return { ok: false, money, customization: cust, purchased: false };
+  if (cust.unlockedFloorThemes.includes(id)) {
+    return { ok: true, money, customization: { ...cust, floorTheme: id }, purchased: false };
+  }
+  if (money < entry.cost) return { ok: false, money, customization: cust, purchased: false };
+  return {
+    ok: true,
+    money: money - entry.cost,
+    purchased: true,
+    customization: {
+      ...cust,
+      floorTheme: id,
+      unlockedFloorThemes: [...cust.unlockedFloorThemes, id],
+    },
+  };
+}
+
+export function toggleOrBuyDecor(
+  money: number,
+  cust: CafeCustomization,
+  id: DecorId,
+): { ok: boolean; money: number; customization: CafeCustomization; purchased: boolean } {
+  const entry = DECOR_CATALOG.find((d) => d.id === id);
+  if (!entry) return { ok: false, money, customization: cust, purchased: false };
+  if (cust.unlockedDecor.includes(id)) {
+    const isActive = cust.activeDecor.includes(id);
+    return {
+      ok: true,
+      money,
+      purchased: false,
+      customization: {
+        ...cust,
+        activeDecor: isActive
+          ? cust.activeDecor.filter((d) => d !== id)
+          : [...cust.activeDecor, id],
+      },
+    };
+  }
+  if (money < entry.cost) return { ok: false, money, customization: cust, purchased: false };
+  return {
+    ok: true,
+    money: money - entry.cost,
+    purchased: true,
+    customization: {
+      ...cust,
+      unlockedDecor: [...cust.unlockedDecor, id],
+      activeDecor: [...cust.activeDecor, id],
+    },
+  };
+}
+
+export function getComboBonusTip(streak: number): number {
+  if (streak >= 6) return 9;
+  if (streak >= 4) return 5;
+  if (streak >= 2) return 2;
+  return 0;
+}
+
+export function updateStarRating(current: number, delta: number): number {
+  return Math.round(clamp(current + delta, 1.0, 5.0) * 100) / 100;
+}
+
+export function getDailyEvent(day: number, unlockedMenus: MenuId[]): DailyEventDef {
+  if (day <= 1) {
+    return {
+      id: 'cozy_opening',
+      label: 'Grand Opening',
+      shortHint: '+12% guest patience all day',
+      accentColor: '#4F7F56',
+    };
+  }
+  const hasLatte = unlockedMenus.includes('house_latte');
+  const hasCake = unlockedMenus.includes('berry_cake');
+  const cycle = day % 4;
+  if (cycle === 2 && hasLatte) {
+    return {
+      id: 'coffee_morning',
+      label: 'Coffee Morning',
+      shortHint: 'Latte pays +$5 extra tip',
+      accentColor: '#8B5A34',
+    };
+  }
+  if (cycle === 3) {
+    return {
+      id: 'steak_festival',
+      label: 'Steak Festival',
+      shortHint: 'Steaks pay +$6 extra tip',
+      accentColor: '#C9633B',
+    };
+  }
+  if (cycle === 0) {
+    return {
+      id: 'critic_day',
+      label: 'VIP Critic Day',
+      shortHint: 'More Critics · +$10 Critic tip',
+      accentColor: '#B87D0E',
+    };
+  }
+  if (hasCake) {
+    return {
+      id: 'sweet_afternoon',
+      label: 'Sweet Afternoon',
+      shortHint: 'Berry Pastry pays +$8 extra',
+      accentColor: '#C95A87',
+    };
+  }
+  return {
+    id: 'steak_festival',
+    label: 'Steak Festival',
+    shortHint: 'Steaks pay +$6 extra tip',
+    accentColor: '#C9633B',
+  };
+}
+
+export function getEventDishBonus(
+  event: DailyEventDef,
+  dish: 'plated_steak' | 'plated_garlic_steak' | 'house_latte' | 'berry_cake' | 'plated_burnt',
+  customerKind: CustomerKind,
+): number {
+  if (dish === 'plated_burnt') return 0;
+  if (event.id === 'coffee_morning' && dish === 'house_latte') return 5;
+  if (event.id === 'steak_festival' && (dish === 'plated_steak' || dish === 'plated_garlic_steak')) return 6;
+  if (event.id === 'sweet_afternoon' && dish === 'berry_cake') return 8;
+  if (event.id === 'critic_day' && customerKind === 'critic') return 10;
+  return 0;
+}
+
+export function generateDailyMissions(day: number, unlockedMenus: MenuId[]): DailyMission[] {
+  const serveTarget = Math.min(10, 3 + Math.floor(day * 1.1));
+  const m1: DailyMission = {
+    id: `d${day}_serve`,
+    kind: 'serve_total',
+    label: `Serve ${serveTarget} guests`,
+    target: serveTarget,
+    progress: 0,
+    reward: 20 + Math.min(30, day * 5),
+    completed: false,
+    claimed: false,
+  };
+
+  let m2: DailyMission;
+  if (unlockedMenus.includes('berry_cake') && day % 3 === 0) {
+    m2 = {
+      id: `d${day}_cake`,
+      kind: 'serve_dish',
+      dishId: 'berry_cake',
+      label: 'Serve 2 Berry Pastries',
+      target: 2,
+      progress: 0,
+      reward: 35,
+      completed: false,
+      claimed: false,
+    };
+  } else if (unlockedMenus.includes('house_latte') && day % 2 === 0) {
+    m2 = {
+      id: `d${day}_latte`,
+      kind: 'serve_dish',
+      dishId: 'house_latte',
+      label: 'Serve 2 House Lattes',
+      target: 2,
+      progress: 0,
+      reward: 28,
+      completed: false,
+      claimed: false,
+    };
+  } else if (unlockedMenus.includes('garlic_steak')) {
+    m2 = {
+      id: `d${day}_garlic`,
+      kind: 'serve_dish',
+      dishId: 'garlic_steak',
+      label: 'Serve 2 Garlic Steaks',
+      target: 2,
+      progress: 0,
+      reward: 32,
+      completed: false,
+      claimed: false,
+    };
+  } else {
+    const comboTarget = day <= 1 ? 2 : 3;
+    m2 = {
+      id: `d${day}_combo`,
+      kind: 'reach_combo',
+      label: `Hit a ${comboTarget}× serve combo`,
+      target: comboTarget,
+      progress: 0,
+      reward: 24,
+      completed: false,
+      claimed: false,
+    };
+  }
+
+  const m3: DailyMission =
+    day >= 2 && day % 2 === 0
+      ? {
+          id: `d${day}_rush`,
+          kind: 'serve_rush',
+          label: 'Serve 2 guests in Rush Hour',
+          target: 2,
+          progress: 0,
+          reward: 30,
+          completed: false,
+          claimed: false,
+        }
+      : {
+          id: `d${day}_clear`,
+          kind: 'clear_plates',
+          label: 'Clear 2 dirty plates',
+          target: 2,
+          progress: 0,
+          reward: 22,
+          completed: false,
+          claimed: false,
+        };
+
+  return [m1, m2, m3];
+}
+
+export function advanceMissions(
+  missions: DailyMission[],
+  event:
+    | { type: 'served'; dish: MenuId; isRush: boolean; comboStreak: number }
+    | { type: 'cleared_plate' },
+): DailyMission[] {
+  const newlyCompleted: DailyMission[] = [];
+  for (const m of missions) {
+    if (m.completed) continue;
+    let changed = false;
+    if (event.type === 'served') {
+      if (m.kind === 'serve_total') {
+        m.progress = Math.min(m.target, m.progress + 1);
+        changed = true;
+      } else if (m.kind === 'serve_dish' && m.dishId === event.dish) {
+        m.progress = Math.min(m.target, m.progress + 1);
+        changed = true;
+      } else if (m.kind === 'serve_rush' && event.isRush) {
+        m.progress = Math.min(m.target, m.progress + 1);
+        changed = true;
+      } else if (m.kind === 'reach_combo' && event.comboStreak > m.progress) {
+        m.progress = Math.min(m.target, event.comboStreak);
+        changed = true;
+      }
+    } else if (event.type === 'cleared_plate' && m.kind === 'clear_plates') {
+      m.progress = Math.min(m.target, m.progress + 1);
+      changed = true;
+    }
+
+    if (changed && m.progress >= m.target) {
+      m.completed = true;
+      if (!m.claimed) {
+        m.claimed = true;
+        newlyCompleted.push(m);
+      }
+    }
+  }
+  return newlyCompleted;
+}
+
 const STORAGE_KEY = 'cozy_cafe_sim_v2';
 
 export function defaultProgress(): PersistedProgress {
@@ -1398,11 +1861,16 @@ export function defaultProgress(): PersistedProgress {
     day: 1,
     totalOrders: 0,
     bestDayEarnings: 0,
+    starRating: 3.0,
     quality: 'medium',
     muted: false,
+    musicMuted: false,
     unlockedMenus: ['fried_steak'],
     activeMenus: ['fried_steak'],
     upgrades: defaultUpgrades(),
+    staff: defaultStaff(),
+    expansions: defaultExpansions(),
+    customization: defaultCustomization(),
   };
 }
 
@@ -1432,16 +1900,76 @@ export function loadProgress(): PersistedProgress {
       cozy_vibe: typeof up.cozy_vibe === 'number' ? clamp(Math.floor(up.cozy_vibe), 0, 3) : 0,
     };
 
+    const st = parsed.staff;
+    const staff: StaffRoster = {
+      busser: {
+        hired: Boolean(st?.busser?.hired),
+        active: Boolean(st?.busser?.hired && st?.busser?.active),
+      },
+      barista: {
+        hired: Boolean(st?.barista?.hired),
+        active: Boolean(st?.barista?.hired && st?.barista?.active),
+      },
+    };
+
+    const exp = parsed.expansions;
+    const expansions: CafeExpansions = {
+      patio: Boolean(exp?.patio),
+      eastWing: Boolean(exp?.eastWing),
+    };
+
+    const dc = defaultCustomization();
+    const pc = parsed.customization;
+    const validWall = (v: unknown): v is WallThemeId => WALL_THEMES.some((w) => w.id === v);
+    const validAwning = (v: unknown): v is AwningThemeId => AWNING_THEMES.some((a) => a.id === v);
+    const validFloor = (v: unknown): v is FloorThemeId => FLOOR_THEMES.some((f) => f.id === v);
+    const validDecor = (v: unknown): v is DecorId => DECOR_CATALOG.some((d) => d.id === v);
+
+    const unlockedWallThemes: WallThemeId[] = Array.isArray(pc?.unlockedWallThemes)
+      ? Array.from(new Set<WallThemeId>(['matcha_cream', ...pc.unlockedWallThemes.filter(validWall)]))
+      : dc.unlockedWallThemes;
+    const unlockedAwningThemes: AwningThemeId[] = Array.isArray(pc?.unlockedAwningThemes)
+      ? Array.from(new Set<AwningThemeId>(['coral_classic', ...pc.unlockedAwningThemes.filter(validAwning)]))
+      : dc.unlockedAwningThemes;
+    const unlockedFloorThemes: FloorThemeId[] = Array.isArray(pc?.unlockedFloorThemes)
+      ? Array.from(new Set<FloorThemeId>(['honey_oak', ...pc.unlockedFloorThemes.filter(validFloor)]))
+      : dc.unlockedFloorThemes;
+    const unlockedDecor: DecorId[] = Array.isArray(pc?.unlockedDecor)
+      ? Array.from(new Set<DecorId>(pc.unlockedDecor.filter(validDecor)))
+      : [];
+    const activeDecor: DecorId[] = Array.isArray(pc?.activeDecor)
+      ? Array.from(new Set<DecorId>(pc.activeDecor.filter((d): d is DecorId => validDecor(d) && unlockedDecor.includes(d))))
+      : [];
+
+    const customization: CafeCustomization = {
+      cafeName: typeof pc?.cafeName === 'string' ? sanitizeCafeName(pc.cafeName) : dc.cafeName,
+      wallTheme: validWall(pc?.wallTheme) && unlockedWallThemes.includes(pc.wallTheme) ? pc.wallTheme : dc.wallTheme,
+      awningTheme: validAwning(pc?.awningTheme) && unlockedAwningThemes.includes(pc.awningTheme) ? pc.awningTheme : dc.awningTheme,
+      floorTheme: validFloor(pc?.floorTheme) && unlockedFloorThemes.includes(pc.floorTheme) ? pc.floorTheme : dc.floorTheme,
+      unlockedWallThemes,
+      unlockedAwningThemes,
+      unlockedFloorThemes,
+      unlockedDecor,
+      activeDecor,
+    };
+
     return {
-      money: typeof parsed.money === 'number' && Number.isFinite(parsed.money) ? parsed.money : ECONOMY.startingMoney,
+      money: typeof parsed.money === 'number' && Number.isFinite(parsed.money) && parsed.money >= 0 ? parsed.money : ECONOMY.startingMoney,
       day: typeof parsed.day === 'number' && parsed.day >= 1 ? Math.floor(parsed.day) : 1,
       totalOrders: typeof parsed.totalOrders === 'number' ? Math.max(0, Math.floor(parsed.totalOrders)) : 0,
       bestDayEarnings: typeof parsed.bestDayEarnings === 'number' ? Math.max(0, parsed.bestDayEarnings) : 0,
+      starRating: typeof parsed.starRating === 'number' && Number.isFinite(parsed.starRating)
+        ? clamp(parsed.starRating, 1.0, 5.0)
+        : 3.0,
       quality: parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high' ? parsed.quality : 'medium',
       muted: Boolean(parsed.muted),
+      musicMuted: Boolean(parsed.musicMuted),
       unlockedMenus,
       activeMenus,
       upgrades,
+      staff,
+      expansions,
+      customization,
     };
   } catch {
     return defaultProgress();
@@ -1508,42 +2036,50 @@ export interface DayPacing {
  * Keeps early days calm and welcoming so players can comfortably learn cooking
  * before the cafe gets busier on later days. Rush Hour raises tempo starting Day 2.
  */
-export function getDayPacing(day: number, isRushHour = false): DayPacing {
+export function getDayPacing(
+  day: number,
+  isRushHour = false,
+  expansions: CafeExpansions = { patio: false, eastWing: false },
+): DayPacing {
+  const tierCount = (expansions.patio ? 1 : 0) + (expansions.eastWing ? 1 : 0);
+  const bonusGuests = tierCount * 2;
+  const intervalScale = tierCount === 2 ? 0.78 : tierCount === 1 ? 0.88 : 1.0;
+
   if (day <= 1) {
     return {
-      maxCustomers: 2,
+      maxCustomers: 2 + bonusGuests,
       firstSpawnDelaySec: 3.6,
-      minSpawnIntervalSec: 18,
-      maxSpawnIntervalSec: 23,
+      minSpawnIntervalSec: 18 * intervalScale,
+      maxSpawnIntervalSec: 23 * intervalScale,
     };
   }
   if (day === 2) {
     return isRushHour
       ? {
-          maxCustomers: 4,
+          maxCustomers: 4 + bonusGuests,
           firstSpawnDelaySec: 2.0,
-          minSpawnIntervalSec: 8,
-          maxSpawnIntervalSec: 11,
+          minSpawnIntervalSec: 8 * intervalScale,
+          maxSpawnIntervalSec: 11 * intervalScale,
         }
       : {
-          maxCustomers: 3,
+          maxCustomers: 3 + bonusGuests,
           firstSpawnDelaySec: 2.8,
-          minSpawnIntervalSec: 14,
-          maxSpawnIntervalSec: 19,
+          minSpawnIntervalSec: 14 * intervalScale,
+          maxSpawnIntervalSec: 19 * intervalScale,
         };
   }
   return isRushHour
     ? {
-        maxCustomers: ECONOMY.maxActiveCustomers + 1,
+        maxCustomers: ECONOMY.maxActiveCustomers + 1 + bonusGuests,
         firstSpawnDelaySec: 1.8,
-        minSpawnIntervalSec: 6.5,
-        maxSpawnIntervalSec: 9.5,
+        minSpawnIntervalSec: 6.5 * intervalScale,
+        maxSpawnIntervalSec: 9.5 * intervalScale,
       }
     : {
-        maxCustomers: ECONOMY.maxActiveCustomers,
+        maxCustomers: ECONOMY.maxActiveCustomers + bonusGuests,
         firstSpawnDelaySec: 2.2,
-        minSpawnIntervalSec: 11,
-        maxSpawnIntervalSec: 15,
+        minSpawnIntervalSec: 11 * intervalScale,
+        maxSpawnIntervalSec: 15 * intervalScale,
       };
 }
 

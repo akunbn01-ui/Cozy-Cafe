@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  FLOOR_THEMES,
+  WALL_THEMES,
+  type AwningThemeItem,
+  type FloorThemeItem,
+  type WallThemeItem,
+} from './types';
 
 export interface CafeMaterials {
   floorWood: THREE.MeshStandardMaterial;
@@ -55,8 +62,29 @@ export interface CafeMaterials {
   steakBurnt: THREE.MeshStandardMaterial;
   butterPat: THREE.MeshStandardMaterial;
   herbGarnish: THREE.MeshStandardMaterial;
+  neonOpenSign: THREE.MeshStandardMaterial;
+  sidewalkBoard: THREE.MeshStandardMaterial;
+  roadAsphalt: THREE.MeshStandardMaterial;
+  sidewalkConcrete: THREE.MeshStandardMaterial;
+  roadLineYellow: THREE.MeshStandardMaterial;
+  crosswalkWhite: THREE.MeshStandardMaterial;
+  buildingCream: THREE.MeshStandardMaterial;
+  buildingOchre: THREE.MeshStandardMaterial;
+  buildingBrick: THREE.MeshStandardMaterial;
+  buildingSage: THREE.MeshStandardMaterial;
+  roofSlate: THREE.MeshStandardMaterial;
+  roofTerracotta: THREE.MeshStandardMaterial;
+  carBodyMint: THREE.MeshStandardMaterial;
+  carBodyCoral: THREE.MeshStandardMaterial;
+  tireRubber: THREE.MeshStandardMaterial;
+  headlightWarm: THREE.MeshStandardMaterial;
+  taillightRed: THREE.MeshStandardMaterial;
   textures: THREE.Texture[];
   updateChalkboardMenu: (activeMenus: Array<{ label: string; price: number }>) => void;
+  updateCafeSign: (cafeName: string) => void;
+  updateWallTheme: (theme: WallThemeItem) => void;
+  updateAwningTheme: (theme: AwningThemeItem) => void;
+  updateFloorTheme: (theme: FloorThemeItem) => void;
   dispose: () => void;
 }
 
@@ -87,15 +115,37 @@ function registerTex(
   return tex;
 }
 
-function createWoodPlankTextures(anisotropy: number, list: THREE.Texture[]) {
-  const [colC, ctx] = makeCanvas(512, 512);
-  const [bmpC, bCtx] = makeCanvas(512, 512);
+function drawFloorCanvas(
+  ctx: CanvasRenderingContext2D,
+  bCtx: CanvasRenderingContext2D,
+  theme: FloorThemeItem,
+) {
+  if (theme.pattern === 'checker') {
+    const tiles = 4;
+    const s = 512 / tiles;
+    ctx.fillStyle = theme.baseHex;
+    ctx.fillRect(0, 0, 512, 512);
+    bCtx.fillStyle = '#555555';
+    bCtx.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < tiles; y++) {
+      for (let x = 0; x < tiles; x++) {
+        const alt = (x + y) % 2 === 0;
+        ctx.fillStyle = alt ? theme.tones[0] : theme.tones[1];
+        ctx.fillRect(x * s + 3, y * s + 3, s - 6, s - 6);
+        ctx.fillStyle = alt ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.08)';
+        ctx.fillRect(x * s + 6, y * s + 6, s - 12, 10);
+        bCtx.fillStyle = '#E6E6E6';
+        bCtx.fillRect(x * s + 3, y * s + 3, s - 6, s - 6);
+      }
+    }
+    return;
+  }
 
-  const tones = ['#BE7F45', '#B06E36', '#C98A4F', '#A66530', '#BA7A41', '#9E5E2A'];
+  const tones = theme.tones;
   const rows = 8;
   const rowH = 512 / rows;
 
-  ctx.fillStyle = '#925626';
+  ctx.fillStyle = theme.baseHex;
   ctx.fillRect(0, 0, 512, 512);
   bCtx.fillStyle = '#909090';
   bCtx.fillRect(0, 0, 512, 512);
@@ -115,8 +165,7 @@ function createWoodPlankTextures(anisotropy: number, list: THREE.Texture[]) {
       ctx.fillStyle = tone;
       ctx.fillRect(px + 2, y + 2, 252, rowH - 4);
 
-      // Wood grain streaks
-      ctx.strokeStyle = 'rgba(110, 62, 26, 0.14)';
+      ctx.strokeStyle = 'rgba(60, 34, 16, 0.14)';
       ctx.lineWidth = 2;
       for (let g = 0; g < 6; g++) {
         const gy = y + 8 + rand() * (rowH - 16);
@@ -126,25 +175,29 @@ function createWoodPlankTextures(anisotropy: number, list: THREE.Texture[]) {
         ctx.stroke();
       }
 
-      // Highlight bevel
-      ctx.fillStyle = 'rgba(255, 240, 210, 0.15)';
+      ctx.fillStyle = 'rgba(255, 240, 210, 0.14)';
       ctx.fillRect(px + 2, y + 2, 252, 4);
 
-      // Seam in bump
       bCtx.fillStyle = '#E0E0E0';
       bCtx.fillRect(px + 3, y + 3, 250, rowH - 6);
       bCtx.strokeStyle = '#303030';
       bCtx.lineWidth = 3;
       bCtx.strokeRect(px + 1, y + 1, 254, rowH - 2);
     }
-    // Horizontal groove
-    ctx.fillStyle = 'rgba(92, 52, 24, 0.38)';
+    ctx.fillStyle = 'rgba(60, 36, 16, 0.34)';
     ctx.fillRect(0, y, 512, 2);
   }
+}
 
+function createWoodPlankTextures(anisotropy: number, list: THREE.Texture[]) {
+  const [colC, ctx] = makeCanvas(512, 512);
+  const [bmpC, bCtx] = makeCanvas(512, 512);
+  drawFloorCanvas(ctx, bCtx, FLOOR_THEMES[0]);
   return {
     map: registerTex(colC, anisotropy, true, 3.5, 2.8, list),
     bumpMap: registerTex(bmpC, anisotropy, false, 3.5, 2.8, list),
+    ctx,
+    bCtx,
   };
 }
 
@@ -178,15 +231,16 @@ function createKitchenTileTextures(anisotropy: number, list: THREE.Texture[]) {
   };
 }
 
-function createBacksplashTexture(anisotropy: number, list: THREE.Texture[]) {
-  const [c, ctx] = makeCanvas(512, 256);
+function drawBacksplashCanvas(
+  ctx: CanvasRenderingContext2D,
+  shades: [string, string, string, string],
+) {
   ctx.fillStyle = '#E8E3D5';
   ctx.fillRect(0, 0, 512, 256);
   const rows = 4;
   const cols = 4;
   const rw = 512 / cols;
   const rh = 256 / rows;
-  const shades = ['#5B8D61', '#508256', '#67996D', '#56885C'];
   for (let r = 0; r < rows; r++) {
     const off = (r % 2) * (rw / 2);
     for (let col = -1; col <= cols; col++) {
@@ -196,7 +250,13 @@ function createBacksplashTexture(anisotropy: number, list: THREE.Texture[]) {
       ctx.fillRect(col * rw + off + 6, r * rh + 6, rw - 12, 7);
     }
   }
-  return registerTex(c, anisotropy, true, 3.0, 1.0, list);
+}
+
+function createBacksplashTexture(anisotropy: number, list: THREE.Texture[]) {
+  const [c, ctx] = makeCanvas(512, 256);
+  drawBacksplashCanvas(ctx, WALL_THEMES[0].backsplashColors);
+  const tex = registerTex(c, anisotropy, true, 3.0, 1.0, list);
+  return { tex, ctx };
 }
 
 function createWoodGrainTexture(anisotropy: number, base: string, grain: string, list: THREE.Texture[]) {
@@ -286,27 +346,88 @@ function createChalkboardMenuTexture(anisotropy: number, list: THREE.Texture[]) 
   return { tex, ctx };
 }
 
-function createCafeSignTexture(anisotropy: number, list: THREE.Texture[]) {
-  const [c, ctx] = makeCanvas(512, 160);
+function drawCafeSignCanvas(
+  ctx: CanvasRenderingContext2D,
+  cafeName: string,
+  accentHex = '#6A996F',
+) {
+  const display = (cafeName.trim() || 'COZY CAFE').toUpperCase();
   ctx.fillStyle = '#FFF4E0';
   ctx.fillRect(0, 0, 512, 160);
   ctx.strokeStyle = '#C88A52';
   ctx.lineWidth = 10;
   ctx.strokeRect(10, 10, 492, 140);
-  ctx.strokeStyle = '#6A996F';
+  ctx.strokeStyle = accentHex;
   ctx.lineWidth = 3;
   ctx.strokeRect(22, 22, 468, 116);
 
+  // Shrink font gracefully for long custom names
+  let fontSize = 56;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold ${fontSize}px Fredoka, system-ui, sans-serif`;
+  while (fontSize > 26 && ctx.measureText(display).width > 430) {
+    fontSize -= 2;
+    ctx.font = `bold ${fontSize}px Fredoka, system-ui, sans-serif`;
+  }
   ctx.fillStyle = '#4A2B18';
+  ctx.fillText(display, 256, 72);
+
+  ctx.fillStyle = '#C95E45';
+  ctx.font = 'bold 22px Nunito, system-ui, sans-serif';
+  ctx.fillText('STEAKS  ·  WARM BREWS  ·  OPEN DAILY', 256, 118);
+}
+
+function createCafeSignTexture(anisotropy: number, list: THREE.Texture[]) {
+  const [c, ctx] = makeCanvas(512, 160);
+  drawCafeSignCanvas(ctx, 'COZY CAFE');
+  const tex = registerTex(c, anisotropy, true, 1, 1, list);
+  return { tex, ctx };
+}
+
+function createNeonOpenTexture(anisotropy: number, list: THREE.Texture[]) {
+  const [c, ctx] = makeCanvas(256, 128);
+  ctx.fillStyle = '#2B1F27';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.strokeStyle = '#FF9A5C';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(12, 12, 232, 104);
+  ctx.strokeStyle = '#FFD98E';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(22, 22, 212, 84);
+  ctx.fillStyle = '#FFE3A3';
   ctx.font = 'bold 58px Fredoka, system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('COZY CAFE', 256, 74);
+  ctx.fillText('OPEN', 128, 66);
+  return registerTex(c, anisotropy, true, 1, 1, list);
+}
 
-  ctx.fillStyle = '#C95E45';
-  ctx.font = 'bold 24px Nunito, system-ui, sans-serif';
-  ctx.fillText('STEAKS  ·  WARM BREWS  ·  OPEN DAILY', 256, 118);
-
+function createSidewalkBoardTexture(anisotropy: number, list: THREE.Texture[]) {
+  const [c, ctx] = makeCanvas(256, 320);
+  ctx.fillStyle = '#2B3A33';
+  ctx.fillRect(0, 0, 256, 320);
+  ctx.strokeStyle = '#F6E8CC';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(14, 14, 228, 292);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#F9D678';
+  ctx.font = 'bold 34px Fredoka, system-ui, sans-serif';
+  ctx.fillText('WELCOME', 128, 72);
+  ctx.strokeStyle = '#E8A87C';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(46, 94);
+  ctx.lineTo(210, 94);
+  ctx.stroke();
+  ctx.fillStyle = '#FFF6E5';
+  ctx.font = 'bold 26px Nunito, system-ui, sans-serif';
+  ctx.fillText('Hot Steaks', 128, 146);
+  ctx.fillText('Fresh Coffee', 128, 190);
+  ctx.fillText('Sweet Cakes', 128, 234);
+  ctx.fillStyle = '#A8D4AD';
+  ctx.font = 'bold 22px Nunito, system-ui, sans-serif';
+  ctx.fillText('COME ON IN!', 128, 278);
   return registerTex(c, anisotropy, true, 1, 1, list);
 }
 
@@ -476,7 +597,7 @@ export function createCafeMaterials(
 
   const woodFloor = createWoodPlankTextures(anisotropy, textures);
   const kitchenTile = createKitchenTileTextures(anisotropy, textures);
-  const backsplash = createBacksplashTexture(anisotropy, textures);
+  const backsplashHandle = createBacksplashTexture(anisotropy, textures);
   const oakGrain = createWoodGrainTexture(anisotropy, '#B47239', 'rgba(72,36,14,0.2)', textures);
   const lightWoodGrain = createWoodGrainTexture(anisotropy, '#D29B62', 'rgba(105,62,26,0.18)', textures);
   const darkWoodGrain = createWoodGrainTexture(anisotropy, '#61381B', 'rgba(30,15,6,0.26)', textures);
@@ -542,7 +663,7 @@ export function createCafeMaterials(
 
   const backsplashTile = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: backsplash,
+    map: backsplashHandle.tex,
     roughness: 0.3,
     metalness: 0.05,
   });
@@ -758,12 +879,15 @@ export function createCafeMaterials(
     metalness: 0.0,
   });
 
+  const cafeSignHandle = createCafeSignTexture(anisotropy, textures);
   const cafeSign = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: createCafeSignTexture(anisotropy, textures),
+    map: cafeSignHandle.tex,
     roughness: 0.48,
     metalness: 0.02,
   });
+  let currentCafeName = 'COZY CAFE';
+  let currentSignAccent = '#6A996F';
 
   const artBotanical = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -845,6 +969,116 @@ export function createCafeMaterials(
     metalness: 0.0,
   });
 
+  const neonOpenTex = createNeonOpenTexture(anisotropy, textures);
+  const neonOpenSign = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: neonOpenTex,
+    emissive: 0xffa65e,
+    emissiveMap: neonOpenTex,
+    emissiveIntensity: 0.9,
+    roughness: 0.28,
+    metalness: 0.1,
+  });
+
+  const sidewalkBoard = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: createSidewalkBoardTexture(anisotropy, textures),
+    roughness: 0.85,
+    metalness: 0.0,
+  });
+
+  const roadAsphalt = new THREE.MeshStandardMaterial({
+    color: 0x4b525c,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+
+  const sidewalkConcrete = new THREE.MeshStandardMaterial({
+    color: 0xd9cfc0,
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+
+  const roadLineYellow = new THREE.MeshStandardMaterial({
+    color: 0xefc760,
+    roughness: 0.72,
+    metalness: 0.0,
+  });
+
+  const crosswalkWhite = new THREE.MeshStandardMaterial({
+    color: 0xf6efe1,
+    roughness: 0.76,
+    metalness: 0.0,
+  });
+
+  const buildingCream = new THREE.MeshStandardMaterial({
+    color: 0xf3e4cc,
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+
+  const buildingOchre = new THREE.MeshStandardMaterial({
+    color: 0xe6b96a,
+    roughness: 0.84,
+    metalness: 0.0,
+  });
+
+  const buildingBrick = new THREE.MeshStandardMaterial({
+    color: 0xb75b45,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+
+  const buildingSage = new THREE.MeshStandardMaterial({
+    color: 0x6f967d,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+
+  const roofSlate = new THREE.MeshStandardMaterial({
+    color: 0x4a5564,
+    roughness: 0.74,
+    metalness: 0.05,
+  });
+
+  const roofTerracotta = new THREE.MeshStandardMaterial({
+    color: 0xc26042,
+    roughness: 0.76,
+    metalness: 0.02,
+  });
+
+  const carBodyMint = new THREE.MeshStandardMaterial({
+    color: 0x6dbfa0,
+    roughness: 0.28,
+    metalness: 0.14,
+  });
+
+  const carBodyCoral = new THREE.MeshStandardMaterial({
+    color: 0xe46b53,
+    roughness: 0.28,
+    metalness: 0.14,
+  });
+
+  const tireRubber = new THREE.MeshStandardMaterial({
+    color: 0x262a2f,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+
+  const headlightWarm = new THREE.MeshStandardMaterial({
+    color: 0xfff3c4,
+    emissive: 0xffd675,
+    emissiveIntensity: 0.95,
+    roughness: 0.2,
+  });
+
+  const taillightRed = new THREE.MeshStandardMaterial({
+    color: 0xd9433e,
+    emissive: 0xb52420,
+    emissiveIntensity: 0.75,
+    roughness: 0.25,
+  });
+
   const allMaterials = [
     floorWood,
     floorKitchenTile,
@@ -900,6 +1134,23 @@ export function createCafeMaterials(
     steakBurnt,
     butterPat,
     herbGarnish,
+    neonOpenSign,
+    sidewalkBoard,
+    roadAsphalt,
+    sidewalkConcrete,
+    roadLineYellow,
+    crosswalkWhite,
+    buildingCream,
+    buildingOchre,
+    buildingBrick,
+    buildingSage,
+    roofSlate,
+    roofTerracotta,
+    carBodyMint,
+    carBodyCoral,
+    tireRubber,
+    headlightWarm,
+    taillightRed,
   ];
 
   return {
@@ -957,10 +1208,51 @@ export function createCafeMaterials(
     steakBurnt,
     butterPat,
     herbGarnish,
+    neonOpenSign,
+    sidewalkBoard,
+    roadAsphalt,
+    sidewalkConcrete,
+    roadLineYellow,
+    crosswalkWhite,
+    buildingCream,
+    buildingOchre,
+    buildingBrick,
+    buildingSage,
+    roofSlate,
+    roofTerracotta,
+    carBodyMint,
+    carBodyCoral,
+    tireRubber,
+    headlightWarm,
+    taillightRed,
     textures,
     updateChalkboardMenu: (items) => {
       drawChalkboardCanvas(chalkboardHandle.ctx, items);
       chalkboardHandle.tex.needsUpdate = true;
+    },
+    updateCafeSign: (cafeName) => {
+      currentCafeName = cafeName;
+      drawCafeSignCanvas(cafeSignHandle.ctx, currentCafeName, currentSignAccent);
+      cafeSignHandle.tex.needsUpdate = true;
+    },
+    updateWallTheme: (theme) => {
+      wallCream.color.setHex(theme.wallHex);
+      wallWainscot.color.setHex(theme.wainscotHex);
+      wallSage.color.setHex(theme.sageHex);
+      currentSignAccent = theme.swatchBottom;
+      drawBacksplashCanvas(backsplashHandle.ctx, theme.backsplashColors);
+      backsplashHandle.tex.needsUpdate = true;
+      drawCafeSignCanvas(cafeSignHandle.ctx, currentCafeName, currentSignAccent);
+      cafeSignHandle.tex.needsUpdate = true;
+    },
+    updateAwningTheme: (theme) => {
+      awningCoral.color.setHex(theme.primaryHex);
+      awningCream.color.setHex(theme.secondaryHex);
+    },
+    updateFloorTheme: (theme) => {
+      drawFloorCanvas(woodFloor.ctx, woodFloor.bCtx, theme);
+      woodFloor.map.needsUpdate = true;
+      woodFloor.bumpMap.needsUpdate = true;
     },
     dispose: () => {
       textures.forEach((t) => t.dispose());

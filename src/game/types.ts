@@ -12,6 +12,84 @@ export type UpgradeId = 'fast_boots' | 'turbo_stove' | 'quick_espresso' | 'cozy_
 
 export type UpgradeLevels = Record<UpgradeId, number>;
 
+export type StaffId = 'busser' | 'barista';
+
+export interface StaffState {
+  hired: boolean;
+  active: boolean;
+}
+
+export type StaffRoster = Record<StaffId, StaffState>;
+
+export type ExpansionId = 'patio' | 'east_wing';
+
+export interface CafeExpansions {
+  patio: boolean;
+  eastWing: boolean;
+}
+
+export type WallThemeId = 'matcha_cream' | 'terracotta_sun' | 'coastal_breeze' | 'midnight_bistro';
+export type AwningThemeId = 'coral_classic' | 'matcha_stripe' | 'berry_blush' | 'gold_royal';
+export type FloorThemeId = 'honey_oak' | 'walnut_rich' | 'nordic_birch' | 'checker_retro';
+export type DecorId = 'string_lights' | 'menu_board_extra' | 'flower_boxes' | 'neon_open_sign';
+
+export interface CafeCustomization {
+  cafeName: string;
+  wallTheme: WallThemeId;
+  awningTheme: AwningThemeId;
+  floorTheme: FloorThemeId;
+  unlockedWallThemes: WallThemeId[];
+  unlockedAwningThemes: AwningThemeId[];
+  unlockedFloorThemes: FloorThemeId[];
+  unlockedDecor: DecorId[];
+  activeDecor: DecorId[];
+}
+
+export type DailyEventId =
+  | 'cozy_opening'
+  | 'coffee_morning'
+  | 'steak_festival'
+  | 'sweet_afternoon'
+  | 'critic_day';
+
+export interface DailyEventDef {
+  id: DailyEventId;
+  label: string;
+  shortHint: string;
+  accentColor: string;
+}
+
+export type MissionKind =
+  | 'serve_total'
+  | 'serve_dish'
+  | 'clear_plates'
+  | 'reach_combo'
+  | 'no_burnt'
+  | 'serve_rush';
+
+export interface DailyMission {
+  id: string;
+  kind: MissionKind;
+  label: string;
+  target: number;
+  progress: number;
+  reward: number;
+  completed: boolean;
+  claimed: boolean;
+  dishId?: MenuId;
+}
+
+export interface FloatingPopupHud {
+  id: number;
+  text: string;
+  subtext?: string;
+  tone: 'cash' | 'combo' | 'star' | 'warn';
+  screenX: number;
+  screenY: number;
+  opacity: number;
+  scale: number;
+}
+
 export type ItemKind =
   | 'raw_steak'
   | 'seasoned_steak'
@@ -171,6 +249,8 @@ export interface DaySummary {
   grossEarnings: number;
   varietyBonusRate: number;
   varietyBonus: number;
+  missionBonus: number;
+  staffWages: number;
   rentBill: number;
   netProfit: number;
   endingMoney: number;
@@ -178,6 +258,10 @@ export interface DaySummary {
   ordersCompleted: number;
   ordersMissed: number;
   burntItems: number;
+  bestCombo: number;
+  starRating: number;
+  starDelta: number;
+  missionsCompleted: number;
   isBankrupt: boolean;
 }
 
@@ -186,11 +270,16 @@ export interface PersistedProgress {
   day: number;
   totalOrders: number;
   bestDayEarnings: number;
+  starRating: number;
   quality: GraphicsQuality;
   muted: boolean;
+  musicMuted: boolean;
   unlockedMenus: MenuId[];
   activeMenus: MenuId[];
   upgrades: UpgradeLevels;
+  staff: StaffRoster;
+  expansions: CafeExpansions;
+  customization: CafeCustomization;
 }
 
 export interface StationMeterHud {
@@ -256,6 +345,17 @@ export interface HudSnapshot {
   ordersCompleted: number;
   dayEarnings: number;
   burntItems: number;
+  starRating: number;
+  comboStreak: number;
+  bestCombo: number;
+  dailyEvent: DailyEventDef;
+  missions: DailyMission[];
+  staff: StaffRoster;
+  staffWages: number;
+  expansions: CafeExpansions;
+  customization: CafeCustomization;
+  floatingPopups: FloatingPopupHud[];
+  musicMuted: boolean;
   summary: DaySummary | null;
   toast: { id: number; text: string; tone: 'good' | 'warn' | 'info' } | null;
 }
@@ -327,40 +427,292 @@ export const UPGRADE_CATALOG: UpgradeCatalogItem[] = [
     id: 'fast_boots',
     label: 'Fast Boots',
     effectHint: '+12% move speed / lv',
-    costs: [90, 180, 320],
+    costs: [180, 360, 650],
     maxLevel: 3,
   },
   {
     id: 'turbo_stove',
     label: 'Turbo Stove',
     effectHint: 'Faster cook & longer safe time',
-    costs: [110, 220, 380],
+    costs: [220, 440, 780],
     maxLevel: 3,
   },
   {
     id: 'quick_espresso',
     label: 'Quick Espresso',
     effectHint: 'Faster coffee brewing',
-    costs: [120, 240, 400],
+    costs: [240, 480, 820],
     maxLevel: 3,
   },
   {
     id: 'cozy_vibe',
     label: 'Cozy Vibe',
     effectHint: '+14% guest patience / lv',
-    costs: [100, 200, 350],
+    costs: [200, 400, 700],
     maxLevel: 3,
+  },
+];
+
+export interface StaffCatalogItem {
+  id: StaffId;
+  label: string;
+  roleHint: string;
+  hireCost: number;
+  dailyWage: number;
+  accentColor: string;
+}
+
+export const STAFF_CATALOG: StaffCatalogItem[] = [
+  {
+    id: 'busser',
+    label: 'Busser Helper',
+    roleHint: 'Auto-clears dirty plates to Dish Sink',
+    hireCost: 420,
+    dailyWage: 35,
+    accentColor: '#5B94BD',
+  },
+  {
+    id: 'barista',
+    label: 'Barista Helper',
+    roleHint: 'Auto-brews Latte & Berry Pastry orders',
+    hireCost: 680,
+    dailyWage: 55,
+    accentColor: '#9A6B4A',
+  },
+];
+
+export interface ExpansionCatalogItem {
+  id: ExpansionId;
+  label: string;
+  effectHint: string;
+  seatSummary: string;
+  cost: number;
+  accentColor: string;
+}
+
+export const EXPANSION_CATALOG: ExpansionCatalogItem[] = [
+  {
+    id: 'patio',
+    label: 'Outdoor Patio Terrace',
+    effectHint: 'Opens sunny timber front patio with planter rails & lanterns',
+    seatSummary: '+2 Patio Tables · +4 Seats · +2 Max Guests',
+    cost: 480,
+    accentColor: '#4F7F56',
+  },
+  {
+    id: 'east_wing',
+    label: 'East Dining Wing',
+    effectHint: 'Extends main dining hall eastward with wide windows & tables',
+    seatSummary: '+2 Indoor Tables · +4 Seats · +2 Max Guests',
+    cost: 850,
+    accentColor: '#B86812',
+  },
+];
+
+export interface WallThemeItem {
+  id: WallThemeId;
+  label: string;
+  cost: number;
+  wallHex: number;
+  wainscotHex: number;
+  sageHex: number;
+  backsplashColors: [string, string, string, string];
+  swatchTop: string;
+  swatchBottom: string;
+}
+
+export const WALL_THEMES: WallThemeItem[] = [
+  {
+    id: 'matcha_cream',
+    label: 'Matcha Cream',
+    cost: 0,
+    wallHex: 0xebd6b5,
+    wainscotHex: 0x5c8c62,
+    sageHex: 0x4c7e53,
+    backsplashColors: ['#5B8D61', '#508256', '#67996D', '#56885C'],
+    swatchTop: '#EBD6B5',
+    swatchBottom: '#5C8C62',
+  },
+  {
+    id: 'terracotta_sun',
+    label: 'Terracotta Sun',
+    cost: 140,
+    wallHex: 0xf4dec4,
+    wainscotHex: 0xb95f3c,
+    sageHex: 0xa04e30,
+    backsplashColors: ['#C96C49', '#B95E3D', '#D27956', '#B55B3A'],
+    swatchTop: '#F4DEC4',
+    swatchBottom: '#B95F3C',
+  },
+  {
+    id: 'coastal_breeze',
+    label: 'Coastal Breeze',
+    cost: 220,
+    wallHex: 0xeef3f7,
+    wainscotHex: 0x4f7f9e,
+    sageHex: 0x3e6b89,
+    backsplashColors: ['#5B8FAF', '#4F82A1', '#699DBE', '#497A98'],
+    swatchTop: '#EEF3F7',
+    swatchBottom: '#4F7F9E',
+  },
+  {
+    id: 'midnight_bistro',
+    label: 'Velvet Bistro',
+    cost: 320,
+    wallHex: 0xe6ddd2,
+    wainscotHex: 0x323d52,
+    sageHex: 0x263042,
+    backsplashColors: ['#3A4760', '#313D54', '#44526D', '#2D384D'],
+    swatchTop: '#E6DDD2',
+    swatchBottom: '#323D52',
+  },
+];
+
+export interface AwningThemeItem {
+  id: AwningThemeId;
+  label: string;
+  cost: number;
+  primaryHex: number;
+  secondaryHex: number;
+  swatchA: string;
+  swatchB: string;
+}
+
+export const AWNING_THEMES: AwningThemeItem[] = [
+  {
+    id: 'coral_classic',
+    label: 'Coral Stripe',
+    cost: 0,
+    primaryHex: 0xd44f38,
+    secondaryHex: 0xf7e9cf,
+    swatchA: '#D44F38',
+    swatchB: '#F7E9CF',
+  },
+  {
+    id: 'matcha_stripe',
+    label: 'Sage Garden',
+    cost: 110,
+    primaryHex: 0x4c7e53,
+    secondaryHex: 0xf7f2e3,
+    swatchA: '#4C7E53',
+    swatchB: '#F7F2E3',
+  },
+  {
+    id: 'berry_blush',
+    label: 'Berry Blush',
+    cost: 170,
+    primaryHex: 0xc24e7d,
+    secondaryHex: 0xfff0f4,
+    swatchA: '#C24E7D',
+    swatchB: '#FFF0F4',
+  },
+  {
+    id: 'gold_royal',
+    label: 'Golden Bistro',
+    cost: 220,
+    primaryHex: 0xd19428,
+    secondaryHex: 0x3c2b1f,
+    swatchA: '#D19428',
+    swatchB: '#3C2B1F',
+  },
+];
+
+export interface FloorThemeItem {
+  id: FloorThemeId;
+  label: string;
+  cost: number;
+  pattern: 'planks' | 'checker';
+  baseHex: string;
+  tones: string[];
+  swatch: string;
+}
+
+export const FLOOR_THEMES: FloorThemeItem[] = [
+  {
+    id: 'honey_oak',
+    label: 'Honey Oak',
+    cost: 0,
+    pattern: 'planks',
+    baseHex: '#925626',
+    tones: ['#BE7F45', '#B06E36', '#C98A4F', '#A66530', '#BA7A41', '#9E5E2A'],
+    swatch: '#BA7A41',
+  },
+  {
+    id: 'walnut_rich',
+    label: 'Dark Walnut',
+    cost: 140,
+    pattern: 'planks',
+    baseHex: '#4A2C1A',
+    tones: ['#6C4329', '#5E3820', '#774B2F', '#55321C', '#684027', '#4E2E1A'],
+    swatch: '#684027',
+  },
+  {
+    id: 'nordic_birch',
+    label: 'Nordic Birch',
+    cost: 190,
+    pattern: 'planks',
+    baseHex: '#B69A72',
+    tones: ['#D7C09B', '#CEB58E', '#DECAA7', '#C7AD85', '#D2BA94', '#C0A57C'],
+    swatch: '#D7C09B',
+  },
+  {
+    id: 'checker_retro',
+    label: 'Retro Checker',
+    cost: 260,
+    pattern: 'checker',
+    baseHex: '#A69072',
+    tones: ['#F4E8D4', '#465460'],
+    swatch: '#465460',
+  },
+];
+
+export interface DecorCatalogItem {
+  id: DecorId;
+  label: string;
+  hint: string;
+  cost: number;
+}
+
+export const DECOR_CATALOG: DecorCatalogItem[] = [
+  {
+    id: 'string_lights',
+    label: 'Fairy Lights',
+    hint: 'Warm bulb garland along the back wall',
+    cost: 130,
+  },
+  {
+    id: 'menu_board_extra',
+    label: 'Sidewalk Board',
+    hint: 'Wooden A-frame welcome sign outside',
+    cost: 170,
+  },
+  {
+    id: 'flower_boxes',
+    label: 'Flower Boxes',
+    hint: 'Blooming planters on cafe windows',
+    cost: 210,
+  },
+  {
+    id: 'neon_open_sign',
+    label: 'Glowing Open Sign',
+    hint: 'Warm lit cafe sign beside window',
+    cost: 260,
   },
 ];
 
 export const ROOM_BOUNDS = {
   minX: -6.75,
   maxX: 6.75,
+  expandedMaxX: 10.5,
   minZ: -5.25,
   maxZ: 5.25,
+  patioMinX: -6.35,
+  patioMaxX: 6.35,
+  patioMinZ: 5.8,
+  patioMaxZ: 9.15,
   doorX: 1.85,
   doorZ: 5.5,
-  outsideZ: 7.4,
+  outsideZ: 9.85,
 } as const;
 
 export const ECONOMY = {
@@ -542,6 +894,162 @@ export const INITIAL_SEATS: SeatDef[] = [
     faceZ: 0,
     plateX: 4.55,
     plateZ: 3.35,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+];
+
+export const PATIO_TABLES: TableDef[] = [
+  { id: 'table_5', number: 5, x: -3.85, z: 7.75, width: 1.35, depth: 1.35 },
+  { id: 'table_6', number: 6, x: -0.95, z: 7.75, width: 1.35, depth: 1.35 },
+];
+
+export const PATIO_SEATS: SeatDef[] = [
+  // Table 5 (Outdoor West Patio)
+  {
+    id: 'seat_5a',
+    tableId: 'table_5',
+    tableNumber: 5,
+    seatX: -4.87,
+    seatZ: 7.75,
+    standX: -5.15,
+    standZ: 6.85,
+    tableX: -3.85,
+    tableZ: 7.75,
+    faceX: 1,
+    faceZ: 0,
+    plateX: -4.25,
+    plateZ: 7.75,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  {
+    id: 'seat_5b',
+    tableId: 'table_5',
+    tableNumber: 5,
+    seatX: -2.83,
+    seatZ: 7.75,
+    standX: -2.4,
+    standZ: 6.85,
+    tableX: -3.85,
+    tableZ: 7.75,
+    faceX: -1,
+    faceZ: 0,
+    plateX: -3.45,
+    plateZ: 7.75,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  // Table 6 (Outdoor Center-West Patio)
+  {
+    id: 'seat_6a',
+    tableId: 'table_6',
+    tableNumber: 6,
+    seatX: -1.97,
+    seatZ: 7.75,
+    standX: -1.95,
+    standZ: 6.85,
+    tableX: -0.95,
+    tableZ: 7.75,
+    faceX: 1,
+    faceZ: 0,
+    plateX: -1.35,
+    plateZ: 7.75,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  {
+    id: 'seat_6b',
+    tableId: 'table_6',
+    tableNumber: 6,
+    seatX: 0.07,
+    seatZ: 7.75,
+    standX: 0.5,
+    standZ: 6.85,
+    tableX: -0.95,
+    tableZ: 7.75,
+    faceX: -1,
+    faceZ: 0,
+    plateX: -0.55,
+    plateZ: 7.75,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+];
+
+export const EAST_WING_TABLES: TableDef[] = [
+  { id: 'table_7', number: 7, x: 8.65, z: -1.15, width: 1.35, depth: 1.35 },
+  { id: 'table_8', number: 8, x: 8.65, z: 2.65, width: 1.35, depth: 1.35 },
+];
+
+export const EAST_WING_SEATS: SeatDef[] = [
+  // Table 7 (East Wing North)
+  {
+    id: 'seat_7a',
+    tableId: 'table_7',
+    tableNumber: 7,
+    seatX: 7.63,
+    seatZ: -1.15,
+    standX: 7.05,
+    standZ: -1.15,
+    tableX: 8.65,
+    tableZ: -1.15,
+    faceX: 1,
+    faceZ: 0,
+    plateX: 8.25,
+    plateZ: -1.15,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  {
+    id: 'seat_7b',
+    tableId: 'table_7',
+    tableNumber: 7,
+    seatX: 9.67,
+    seatZ: -1.15,
+    standX: 9.95,
+    standZ: -2.0,
+    tableX: 8.65,
+    tableZ: -1.15,
+    faceX: -1,
+    faceZ: 0,
+    plateX: 9.05,
+    plateZ: -1.15,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  // Table 8 (East Wing South)
+  {
+    id: 'seat_8a',
+    tableId: 'table_8',
+    tableNumber: 8,
+    seatX: 7.63,
+    seatZ: 2.65,
+    standX: 7.05,
+    standZ: 2.65,
+    tableX: 8.65,
+    tableZ: 2.65,
+    faceX: 1,
+    faceZ: 0,
+    plateX: 8.25,
+    plateZ: 2.65,
+    occupiedBy: null,
+    dirtyPlate: false,
+  },
+  {
+    id: 'seat_8b',
+    tableId: 'table_8',
+    tableNumber: 8,
+    seatX: 9.67,
+    seatZ: 2.65,
+    standX: 9.95,
+    standZ: 1.8,
+    tableX: 8.65,
+    tableZ: 2.65,
+    faceX: -1,
+    faceZ: 0,
+    plateX: 9.05,
+    plateZ: 2.65,
     occupiedBy: null,
     dirtyPlate: false,
   },
@@ -739,7 +1247,10 @@ export function createInitialStations(): StationData[] {
   ];
 }
 
-export function buildStaticObstacles(stations: StationData[]): RectObstacle[] {
+export function buildStaticObstacles(
+  stations: StationData[],
+  expansions: CafeExpansions = { patio: false, eastWing: false },
+): RectObstacle[] {
   const obs: RectObstacle[] = stations.map((s) => ({
     id: s.id,
     minX: s.x - s.width / 2,
@@ -758,12 +1269,54 @@ export function buildStaticObstacles(stations: StationData[]): RectObstacle[] {
     });
   }
 
+  if (expansions.patio) {
+    for (const t of PATIO_TABLES) {
+      obs.push({
+        id: t.id,
+        minX: t.x - t.width / 2,
+        maxX: t.x + t.width / 2,
+        minZ: t.z - t.depth / 2,
+        maxZ: t.z + t.depth / 2,
+      });
+    }
+    // Physical south cutaway walls (with open doorway around doorX) so actors step through doors onto patio
+    obs.push({
+      id: 'south_wall_left',
+      minX: -7.3,
+      maxX: ROOM_BOUNDS.doorX - 0.92,
+      minZ: 5.44,
+      maxZ: 5.8,
+    });
+    obs.push({
+      id: 'south_wall_right',
+      minX: ROOM_BOUNDS.doorX + 0.92,
+      maxX: expansions.eastWing ? 11.1 : 7.3,
+      minZ: 5.44,
+      maxZ: 5.8,
+    });
+  }
+
+  if (expansions.eastWing) {
+    for (const t of EAST_WING_TABLES) {
+      obs.push({
+        id: t.id,
+        minX: t.x - t.width / 2,
+        maxX: t.x + t.width / 2,
+        minZ: t.z - t.depth / 2,
+        maxZ: t.z + t.depth / 2,
+      });
+    }
+  }
+
   // Corner potted plants (east plant cleared below pastry oven)
   const plants = [
     { id: 'plant_sw', x: -6.0, z: 4.5, r: 0.45 },
     { id: 'plant_w', x: -6.05, z: 1.65, r: 0.42 },
     { id: 'plant_ne', x: 5.95, z: -4.25, r: 0.45 },
   ];
+  if (expansions.eastWing) {
+    plants.push({ id: 'plant_e_wing', x: 9.85, z: 4.45, r: 0.42 });
+  }
   for (const p of plants) {
     obs.push({
       id: p.id,

@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CafeAudio } from './audio';
 import { buildCozyCafe, type BuiltCafe } from './cafeBuilder';
+import { buildCityEnvironment, type CityEnvironment } from './cityBuilder';
 import {
+  BARISTA_HELPER_STYLE,
   BARISTA_STYLE,
+  BUSSER_STYLE,
   CRITIC_STYLE,
   CUSTOMER_STYLES,
   buildDirtyPlateMesh,
@@ -17,51 +20,86 @@ import {
   advanceBaking,
   advanceBrewing,
   advanceCooking,
+  advanceMissions,
   advancePrep,
   advanceWashing,
   applyStationInteraction,
   calculateOrderPayment,
+  defaultCustomization,
+  defaultExpansions,
+  defaultStaff,
   defaultUpgrades,
   findNearestInteraction,
   findPath,
+  generateDailyMissions,
+  getActiveSeats,
   getCafeClockLabel,
+  getComboBonusTip,
+  getDailyEvent,
   getDailyRent,
+  getDailyStaffWages,
   getDayPacing,
   getEffectiveStats,
+  getEventDishBonus,
   getRushHourStatus,
   getVarietyBonusRate,
   loadProgress,
+  purchaseExpansion,
   purchaseMenuUnlock,
+  purchaseStaff,
   purchaseUpgrade,
   resolveActorPosition,
+  sanitizeCafeName,
   saveProgress,
+  selectOrBuyAwningTheme,
+  selectOrBuyFloorTheme,
+  selectOrBuyWallTheme,
   toggleActiveMenu,
+  toggleOrBuyDecor,
+  toggleStaffActive,
+  updateStarRating,
 } from './rules';
 import {
+  AWNING_THEMES,
   CUSTOMER_NAMES,
   ECONOMY,
-  INITIAL_SEATS,
+  EXPANSION_CATALOG,
+  FLOOR_THEMES,
   MENU_CATALOG,
   MENU_LABELS,
   ROOM_BOUNDS,
+  WALL_THEMES,
   buildStaticObstacles,
   createInitialStations,
+  type AwningThemeId,
+  type CafeCustomization,
+  type CafeExpansions,
   type CustomerData,
   type CustomerKind,
   type CustomerMeterHud,
+  type DailyEventDef,
+  type DailyMission,
   type DaySummary,
+  type DecorId,
+  type ExpansionId,
+  type FloatingPopupHud,
+  type FloorThemeId,
   type GamePhase,
   type GraphicsQuality,
+  type GridPoint,
   type HeldItem,
   type HudSnapshot,
   type InteractionPrompt,
   type MenuId,
   type RectObstacle,
   type SeatDef,
+  type StaffId,
+  type StaffRoster,
   type StationData,
   type StationMeterHud,
   type UpgradeId,
   type UpgradeLevels,
+  type WallThemeId,
 } from './types';
 
 interface CustomerVisual {
@@ -84,6 +122,33 @@ interface Particle {
   color: number;
 }
 
+interface FloatingPopup {
+  id: number;
+  text: string;
+  subtext?: string;
+  tone: 'cash' | 'combo' | 'star' | 'warn';
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  age: number;
+  life: number;
+}
+
+interface StaffActor {
+  id: StaffId;
+  rig: CharacterRig;
+  x: number;
+  z: number;
+  homeX: number;
+  homeZ: number;
+  rotY: number;
+  speed: number;
+  held: HeldItem | null;
+  task: 'idle' | 'to_seat_clear' | 'to_sink' | 'to_station_start' | 'to_station_pickup' | 'to_customer_serve';
+  targetId: string | null;
+  path: GridPoint[];
+}
+
 const MAX_PARTICLES = 90;
 const _vec3 = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
@@ -100,6 +165,7 @@ export class CafeEngine {
   private isSoftwareGl: boolean;
   private mats: CafeMaterials;
   private cafe: BuiltCafe;
+  private city: CityEnvironment;
   private audio: CafeAudio;
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -142,6 +208,19 @@ export class CafeEngine {
   private unlockedMenus: MenuId[] = ['fried_steak'];
   private activeMenus: MenuId[] = ['fried_steak'];
   private upgrades: UpgradeLevels = defaultUpgrades();
+  private staff: StaffRoster = defaultStaff();
+  private staffActors = new Map<StaffId, StaffActor>();
+  private expansions: CafeExpansions = defaultExpansions();
+  private customization: CafeCustomization = defaultCustomization();
+  private starRating = 3.0;
+  private starDayStart = 3.0;
+  private comboStreak = 0;
+  private bestCombo = 0;
+  private dailyEvent: DailyEventDef = getDailyEvent(1, ['fried_steak']);
+  private missions: DailyMission[] = [];
+  private missionBonusEarned = 0;
+  private floatingPopups: FloatingPopup[] = [];
+  private popupCounter = 0;
   private cafeOpen: boolean = true;
   private dayTimeRemaining: number = ECONOMY.dayDurationSec;
   private spawnTimer = 3.6;
@@ -185,8 +264,15 @@ export class CafeEngine {
     this.unlockedMenus = progress.unlockedMenus;
     this.activeMenus = progress.activeMenus;
     this.upgrades = progress.upgrades;
+    this.staff = progress.staff;
+    this.expansions = progress.expansions;
+    this.customization = progress.customization;
+    this.starRating = progress.starRating;
+    this.starDayStart = progress.starRating;
+    this.dailyEvent = getDailyEvent(this.day, this.unlockedMenus);
+    this.missions = generateDailyMissions(this.day, this.unlockedMenus);
     this.quality = progress.quality;
-    this.audio = new CafeAudio(progress.muted);
+    this.audio = new CafeAudio(progress.muted, progress.musicMuted);
 
     // Detect software WebGL strictly by GPU renderer string (never UA)
     this.isSoftwareGl = (() => {
@@ -249,8 +335,8 @@ export class CafeEngine {
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 48;
-    const sd = 12.5;
+    this.keyLight.shadow.camera.far = 52;
+    const sd = 16.0;
     this.keyLight.shadow.camera.left = -sd;
     this.keyLight.shadow.camera.right = sd;
     this.keyLight.shadow.camera.top = sd;
@@ -276,20 +362,59 @@ export class CafeEngine {
       this.pointLights.push(pl);
     }
 
-    // Build procedural PBR materials & cafe diorama
+    // Build procedural PBR materials, cafe diorama & surrounding city neighborhood
     this.mats = createCafeMaterials(this.renderer, this.isSoftwareGl);
     this.stations = createInitialStations();
-    this.obstacles = buildStaticObstacles(this.stations);
-    this.seats = INITIAL_SEATS.map((s) => ({ ...s, occupiedBy: null, dirtyPlate: false }));
+    this.obstacles = buildStaticObstacles(this.stations, this.expansions);
+    this.seats = getActiveSeats(this.expansions);
     this.cafe = buildCozyCafe(this.stations, this.mats);
     this.scene.add(this.cafe.group);
+    this.city = buildCityEnvironment(this.mats);
+    this.scene.add(this.city.group);
     this.syncChalkboardMenu();
+    this.applyCustomizationToScene();
+    this.applyExpansionsToScene();
 
     // Build player barista character rig
     this.playerRig = createCharacterRig(BARISTA_STYLE, this.mats, true);
     this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.root.rotation.y = this.playerRotY;
     this.scene.add(this.playerRig.root);
+
+    // Build AI helper staff rigs (shown only when hired & active)
+    const busserRig = createCharacterRig(BUSSER_STYLE, this.mats, false);
+    this.scene.add(busserRig.root);
+    this.staffActors.set('busser', {
+      id: 'busser',
+      rig: busserRig,
+      x: -2.6,
+      z: 0.75,
+      homeX: -2.6,
+      homeZ: 0.75,
+      rotY: Math.PI * 0.15,
+      speed: 3.1,
+      held: null,
+      task: 'idle',
+      targetId: null,
+      path: [],
+    });
+    const baristaRig = createCharacterRig(BARISTA_HELPER_STYLE, this.mats, false);
+    this.scene.add(baristaRig.root);
+    this.staffActors.set('barista', {
+      id: 'barista',
+      rig: baristaRig,
+      x: 1.55,
+      z: -3.1,
+      homeX: 1.55,
+      homeZ: -3.1,
+      rotY: 0,
+      speed: 3.25,
+      held: null,
+      task: 'idle',
+      targetId: null,
+      path: [],
+    });
+    this.syncStaffVisibility();
 
     // Interactive ground highlight ring showing target station/customer
     const ringGeo = new THREE.RingGeometry(0.68, 0.84, 28);
@@ -401,6 +526,12 @@ export class CafeEngine {
 
     this.audio.unlock();
 
+    // Never hijack Enter/Space when the user is typing inside an input (e.g. custom Cafe Name)
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+
     if (this.phase === 'title' && (code === 'Enter' || code === 'Space')) {
       this.startNewDay(false);
       return;
@@ -447,7 +578,11 @@ export class CafeEngine {
   private updateCameraFrustum(): void {
     const aspect = this.viewW / Math.max(1, this.viewH);
     // Guarantee full horizontal room readability on portrait Android phones AND crisp zoom on desktop!
-    const targetRoomWorldWidth = aspect < 0.85 ? 16.4 : 18.8;
+    const isPortrait = aspect < 0.85;
+    const baseWidth = isPortrait ? 16.4 : 18.8;
+    const targetRoomWorldWidth = this.expansions.eastWing
+      ? baseWidth + (isPortrait ? 3.8 : 2.8)
+      : baseWidth;
     const minFrustumHForWidth = targetRoomWorldWidth / Math.max(0.42, aspect);
     const frustumH = Math.max(11.8, minFrustumHForWidth);
     this.camera.left = (-frustumH * aspect) / 2;
@@ -505,6 +640,16 @@ export class CafeEngine {
     this.emitHud();
   }
 
+  public isMusicMuted(): boolean {
+    return this.audio.isMusicMuted();
+  }
+
+  public toggleMusicMute(): void {
+    this.audio.setMusicMuted(!this.audio.isMusicMuted());
+    this.persist();
+    this.emitHud();
+  }
+
   public setJoystick(dx: number, dy: number): void {
     this.joyX = dx;
     this.joyY = dy;
@@ -513,6 +658,7 @@ export class CafeEngine {
   public togglePause(): void {
     if (this.phase === 'playing') {
       this.phase = 'paused';
+      this.audio.setMusicPaused(true);
       this.keys.clear();
       this.joyX = 0;
       this.joyY = 0;
@@ -520,6 +666,7 @@ export class CafeEngine {
       this.emitHud();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
+      this.audio.setMusicPaused(false);
       this.lastTimestamp = performance.now();
       this.syncBodyState();
       this.emitHud();
@@ -537,17 +684,26 @@ export class CafeEngine {
   }
 
   public goToTitle(): void {
-    // If returning to Title after bankruptcy, prepare a clean fresh Day 1
+    this.audio.stopMusic();
+    // If returning to Title after bankruptcy, prepare a clean fresh Day 1 (keeping Cafe Style!)
     if (this.phase === 'gameover' && this.summary?.isBankrupt) {
       this.money = ECONOMY.startingMoney;
       this.day = 1;
       this.unlockedMenus = ['fried_steak'];
       this.activeMenus = ['fried_steak'];
       this.upgrades = defaultUpgrades();
+      this.staff = defaultStaff();
+      this.expansions = defaultExpansions();
+      this.obstacles = buildStaticObstacles(this.stations, this.expansions);
+      this.seats = getActiveSeats(this.expansions);
+      this.starRating = 3.0;
+      this.starDayStart = 3.0;
       this.totalOrdersAllTime = 0;
       this.bestDayEarnings = 0;
       this.summary = null;
       this.syncChalkboardMenu();
+      this.syncStaffVisibility();
+      this.applyExpansionsToScene();
       this.persist();
     }
     this.phase = 'title';
@@ -556,6 +712,159 @@ export class CafeEngine {
     this.joyY = 0;
     this.syncBodyState();
     this.emitHud();
+  }
+
+  private applyCustomizationToScene(): void {
+    this.mats.updateCafeSign(this.customization.cafeName);
+    const wall = WALL_THEMES.find((w) => w.id === this.customization.wallTheme) ?? WALL_THEMES[0];
+    this.mats.updateWallTheme(wall);
+    const awning = AWNING_THEMES.find((a) => a.id === this.customization.awningTheme) ?? AWNING_THEMES[0];
+    this.mats.updateAwningTheme(awning);
+    const floor = FLOOR_THEMES.find((f) => f.id === this.customization.floorTheme) ?? FLOOR_THEMES[0];
+    this.mats.updateFloorTheme(floor);
+    for (const [decorId, group] of this.cafe.decorGroups) {
+      group.visible = this.customization.activeDecor.includes(decorId);
+    }
+  }
+
+  private applyExpansionsToScene(): void {
+    this.cafe.patioGroup.visible = this.expansions.patio;
+    this.cafe.eastWingGroup.visible = this.expansions.eastWing;
+    this.cafe.eastDefaultWallGroup.visible = !this.expansions.eastWing;
+    this.cafe.eastBlockedTreesGroup.visible = !this.expansions.eastWing;
+    const sidewalkSign = this.cafe.decorGroups.get('menu_board_extra');
+    if (sidewalkSign) {
+      sidewalkSign.position.y = this.expansions.patio ? -0.024 : -0.04;
+    }
+    this.updateCameraFrustum();
+  }
+
+  private syncStaffVisibility(): void {
+    for (const [id, actor] of this.staffActors) {
+      const st = this.staff[id];
+      const show = Boolean(st?.hired && st?.active);
+      actor.rig.root.visible = show;
+      if (!show) {
+        actor.held = null;
+        actor.rig.setHeldVisual(null, this.mats);
+        actor.task = 'idle';
+        actor.targetId = null;
+        actor.path = [];
+      }
+      actor.rig.root.position.set(actor.x, 0, actor.z);
+      actor.rig.root.rotation.y = actor.rotY;
+    }
+  }
+
+  public setCafeName(name: string): void {
+    const clean = sanitizeCafeName(name);
+    this.customization = { ...this.customization, cafeName: clean };
+    this.mats.updateCafeSign(clean);
+    this.audio.playPickup();
+    this.showToast(`Sign updated: ${clean}`, 'good');
+    this.persist();
+    this.emitHud();
+  }
+
+  public applyWallTheme(id: WallThemeId): void {
+    const res = selectOrBuyWallTheme(this.money, this.customization, id);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.customization = res.customization;
+    this.syncSummaryMoney();
+    this.applyCustomizationToScene();
+    res.purchased ? this.audio.playCash() : this.audio.playPickup();
+    this.persist();
+    this.emitHud();
+  }
+
+  public applyAwningTheme(id: AwningThemeId): void {
+    const res = selectOrBuyAwningTheme(this.money, this.customization, id);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.customization = res.customization;
+    this.syncSummaryMoney();
+    this.applyCustomizationToScene();
+    res.purchased ? this.audio.playCash() : this.audio.playPickup();
+    this.persist();
+    this.emitHud();
+  }
+
+  public applyFloorTheme(id: FloorThemeId): void {
+    const res = selectOrBuyFloorTheme(this.money, this.customization, id);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.customization = res.customization;
+    this.syncSummaryMoney();
+    this.applyCustomizationToScene();
+    res.purchased ? this.audio.playCash() : this.audio.playPickup();
+    this.persist();
+    this.emitHud();
+  }
+
+  public applyDecorToggle(id: DecorId): void {
+    const res = toggleOrBuyDecor(this.money, this.customization, id);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.customization = res.customization;
+    this.syncSummaryMoney();
+    this.applyCustomizationToScene();
+    res.purchased ? this.audio.playCash() : this.audio.playPickup();
+    this.persist();
+    this.emitHud();
+  }
+
+  public hireStaff(staffId: StaffId): void {
+    const res = purchaseStaff(this.money, this.staff, staffId);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.staff = res.staff;
+    this.syncSummaryMoney();
+    this.syncStaffVisibility();
+    this.audio.playCash();
+    this.showToast(
+      staffId === 'busser' ? 'Busser Helper hired!' : 'Barista Helper hired!',
+      'good',
+    );
+    this.persist();
+    this.emitHud();
+  }
+
+  public toggleStaff(staffId: StaffId): void {
+    const next = toggleStaffActive(this.staff, staffId);
+    if (next === this.staff) return;
+    this.staff = next;
+    this.syncStaffVisibility();
+    this.audio.playPickup();
+    this.persist();
+    this.emitHud();
+  }
+
+  private syncSummaryMoney(): void {
+    if (this.summary) {
+      const wages = getDailyStaffWages(this.staff);
+      this.summary = {
+        ...this.summary,
+        endingMoney: this.money,
+        staffWages: wages,
+        isBankrupt: this.money < 0,
+      };
+    }
   }
 
   private syncChalkboardMenu(): void {
@@ -584,11 +893,41 @@ export class CafeEngine {
     this.money = res.money;
     this.unlockedMenus = res.unlockedMenus;
     this.activeMenus = res.activeMenus;
-    if (this.summary) {
-      this.summary = { ...this.summary, endingMoney: this.money, isBankrupt: this.money < 0 };
-    }
+    this.syncSummaryMoney();
     this.audio.playCash();
     this.syncChalkboardMenu();
+    this.persist();
+    this.emitHud();
+  }
+
+  public buyExpansion(expansionId: ExpansionId): void {
+    const res = purchaseExpansion(this.money, this.expansions, expansionId);
+    if (!res.ok) {
+      this.audio.playBurnWarn();
+      return;
+    }
+    this.money = res.money;
+    this.expansions = res.expansions;
+    this.obstacles = buildStaticObstacles(this.stations, this.expansions);
+
+    const nextSeats = getActiveSeats(this.expansions);
+    const existingIds = new Set(this.seats.map((s) => s.id));
+    for (const seat of nextSeats) {
+      if (!existingIds.has(seat.id)) {
+        this.seats.push(seat);
+      }
+    }
+
+    this.applyExpansionsToScene();
+    this.syncSummaryMoney();
+    this.audio.playCash();
+    if (expansionId === 'patio') {
+      this.spawnBurst(-2.2, 0.85, 7.6, 0xf6cf65, 18);
+    } else {
+      this.spawnBurst(8.8, 0.85, 0.8, 0xf6cf65, 18);
+    }
+    const item = EXPANSION_CATALOG.find((e) => e.id === expansionId);
+    this.showToast(`${item?.label ?? 'Cafe Expansion'} built!`, 'good');
     this.persist();
     this.emitHud();
   }
@@ -601,9 +940,7 @@ export class CafeEngine {
     }
     this.money = res.money;
     this.upgrades = res.upgrades;
-    if (this.summary) {
-      this.summary = { ...this.summary, endingMoney: this.money, isBankrupt: this.money < 0 };
-    }
+    this.syncSummaryMoney();
     this.audio.playCash();
     this.persist();
     this.emitHud();
@@ -615,9 +952,15 @@ export class CafeEngine {
     this.unlockedMenus = ['fried_steak'];
     this.activeMenus = ['fried_steak'];
     this.upgrades = defaultUpgrades();
+    this.staff = defaultStaff();
+    this.expansions = defaultExpansions();
+    this.starRating = 3.0;
+    this.starDayStart = 3.0;
     this.totalOrdersAllTime = 0;
     this.bestDayEarnings = 0;
     this.syncChalkboardMenu();
+    this.syncStaffVisibility();
+    this.applyExpansionsToScene();
     this.startNewDay(false, true);
   }
 
@@ -648,11 +991,11 @@ export class CafeEngine {
         anchor.remove(anchor.children[0]);
       }
     }
-    this.seats = INITIAL_SEATS.map((s) => ({ ...s, occupiedBy: null, dirtyPlate: false }));
+    this.seats = getActiveSeats(this.expansions);
 
     // Reset stations cleanly
     this.stations = createInitialStations();
-    this.obstacles = buildStaticObstacles(this.stations);
+    this.obstacles = buildStaticObstacles(this.stations, this.expansions);
     this.syncAllStationVisuals();
 
     // Reset player to spacious open kitchen aisle facing south
@@ -665,28 +1008,50 @@ export class CafeEngine {
     this.playerRig.root.rotation.y = this.playerRotY;
 
     this.startingMoney = this.money;
+    this.starDayStart = this.starRating;
+    this.comboStreak = 0;
+    this.bestCombo = 0;
+    this.missionBonusEarned = 0;
+    this.floatingPopups = [];
+    this.dailyEvent = getDailyEvent(this.day, this.unlockedMenus);
+    this.missions = generateDailyMissions(this.day, this.unlockedMenus);
     this.dayEarnings = 0;
     this.ordersCompleted = 0;
     this.ordersMissed = 0;
     this.burntItems = 0;
     this.cafeOpen = true;
     this.dayTimeRemaining = ECONOMY.dayDurationSec;
-    this.spawnTimer = getDayPacing(this.day, false).firstSpawnDelaySec;
+    this.spawnTimer = getDayPacing(this.day, false, this.expansions).firstSpawnDelaySec;
     this.lastRushKind = null;
     this.summary = null;
     this.keys.clear();
     this.joyX = 0;
     this.joyY = 0;
+
+    // Reset AI staff helpers to home positions
+    for (const actor of this.staffActors.values()) {
+      actor.x = actor.homeX;
+      actor.z = actor.homeZ;
+      actor.held = null;
+      actor.task = 'idle';
+      actor.targetId = null;
+      actor.path = [];
+      actor.rig.setHeldVisual(null, this.mats);
+    }
+    this.syncStaffVisibility();
+
     this.phase = 'playing';
+    this.audio.startMusic();
 
     this.syncBodyState();
-    this.showToast(`Day ${this.day} — Welcome to Cozy Cafe!`, 'info');
+    this.showToast(`Day ${this.day} · ${this.dailyEvent.label}!`, 'info');
     this.persist();
     this.emitHud();
   }
 
   public endDay(): void {
     if (this.phase === 'gameover') return;
+    this.audio.stopMusic();
     // Auto-collect any pending cash tips left at the register
     const cashier = this.stations.find((s) => s.kind === 'cashier');
     if (cashier && cashier.pendingCash > 0) {
@@ -698,9 +1063,10 @@ export class CafeEngine {
     const grossEarnings = this.dayEarnings;
     const varietyBonusRate = getVarietyBonusRate(this.activeMenus.length);
     const varietyBonus = Math.round(grossEarnings * varietyBonusRate);
+    const staffWages = getDailyStaffWages(this.staff);
     const rentBill = getDailyRent(this.day);
-    const netProfit = grossEarnings + varietyBonus - rentBill;
-    this.money += varietyBonus - rentBill;
+    const netProfit = grossEarnings + varietyBonus - rentBill - staffWages;
+    this.money += varietyBonus - rentBill - staffWages;
 
     if (grossEarnings + varietyBonus > this.bestDayEarnings) {
       this.bestDayEarnings = grossEarnings + varietyBonus;
@@ -708,6 +1074,8 @@ export class CafeEngine {
 
     const finishedDay = this.day;
     const isBankrupt = this.money < 0;
+    const missionsCompleted = this.missions.filter((m) => m.completed).length;
+    const starDelta = Math.round((this.starRating - this.starDayStart) * 100) / 100;
 
     this.summary = {
       day: finishedDay,
@@ -715,6 +1083,8 @@ export class CafeEngine {
       grossEarnings,
       varietyBonusRate,
       varietyBonus,
+      missionBonus: this.missionBonusEarned,
+      staffWages,
       rentBill,
       netProfit,
       endingMoney: this.money,
@@ -722,6 +1092,10 @@ export class CafeEngine {
       ordersCompleted: this.ordersCompleted,
       ordersMissed: this.ordersMissed,
       burntItems: this.burntItems,
+      bestCombo: this.bestCombo,
+      starRating: this.starRating,
+      starDelta,
+      missionsCompleted,
       isBankrupt,
     };
 
@@ -752,17 +1126,72 @@ export class CafeEngine {
     this.toastTimer = 2.4;
   }
 
+  private spawnFloatingPopup(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    text: string,
+    tone: FloatingPopup['tone'],
+    subtext?: string,
+  ): void {
+    this.popupCounter += 1;
+    this.floatingPopups.push({
+      id: this.popupCounter,
+      text,
+      subtext,
+      tone,
+      worldX,
+      worldY,
+      worldZ,
+      age: 0,
+      life: 1.45,
+    });
+    if (this.floatingPopups.length > 12) {
+      this.floatingPopups.shift();
+    }
+  }
+
+  private processMissionEvent(
+    event:
+      | { type: 'served'; dish: MenuId; isRush: boolean; comboStreak: number }
+      | { type: 'cleared_plate' },
+  ): void {
+    const newlyCompleted = advanceMissions(this.missions, event);
+    for (const m of newlyCompleted) {
+      this.money += m.reward;
+      this.dayEarnings += m.reward;
+      this.missionBonusEarned += m.reward;
+      this.audio.playMissionComplete();
+      this.spawnBurst(this.playerX, 1.85, this.playerZ, 0x63b568, 16);
+      this.spawnFloatingPopup(
+        this.playerX,
+        2.35,
+        this.playerZ,
+        `+$${m.reward}`,
+        'combo',
+        'Mission Done!',
+      );
+      this.showToast(`★ Mission Done: ${m.label} (+$${m.reward})`, 'good');
+      this.persist();
+    }
+  }
+
   private persist(): void {
     saveProgress({
       money: this.money,
       day: this.day,
       totalOrders: this.totalOrdersAllTime,
       bestDayEarnings: this.bestDayEarnings,
+      starRating: this.starRating,
       quality: this.quality,
       muted: this.audio.isMuted(),
+      musicMuted: this.audio.isMusicMuted(),
       unlockedMenus: this.unlockedMenus,
       activeMenus: this.activeMenus,
       upgrades: this.upgrades,
+      staff: this.staff,
+      expansions: this.expansions,
+      customization: this.customization,
     });
   }
 
@@ -796,6 +1225,7 @@ export class CafeEngine {
       this.playerRig.actionTimer = 0.25;
       this.playerRig.actionKind = 'pickup';
       this.audio.playPickup();
+      this.processMissionEvent({ type: 'cleared_plate' });
       this.showToast('Cleared dirty plate — wash at Dish Sink!', 'info');
       this.emitHud();
       return;
@@ -815,60 +1245,13 @@ export class CafeEngine {
         return;
       }
 
-      const rushNow = getRushHourStatus(this.day, this.dayTimeRemaining, ECONOMY.dayDurationSec);
-      const rushBonus = rushNow.active && dish !== 'plated_burnt' ? ECONOMY.rushHourTip : 0;
-      const coupleBonus =
-        cust.kind === 'couple' &&
-        cust.groupId !== null &&
-        dish !== 'plated_burnt' &&
-        this.customers.some(
-          (other) => other.id !== cust.id && other.groupId === cust.groupId && other.hasFood,
-        )
-          ? ECONOMY.coupleBonusTip
-          : 0;
-      cust.hasFood = true;
-      cust.servedDish = dish;
-      cust.state = 'EATING';
-      cust.stateTimer = ECONOMY.eatDurationSec;
-      cust.paymentAmount =
-        calculateOrderPayment(dish, cust.patience, cust.kind) + rushBonus + coupleBonus;
-
-      // Place finished dish visibly on the dining table in front of the customer!
-      const vis = this.customerVisuals.get(cust.id);
-      if (vis && cust.seatId) {
-        const anchor = this.cafe.tablePlateAnchors.get(cust.seatId);
-        if (anchor) {
-          const plateMesh = buildItemMesh(dish, this.mats);
-          plateMesh.scale.setScalar(dish === 'house_latte' ? 1.0 : 0.95);
-          anchor.add(plateMesh);
-          vis.servedPlate = plateMesh;
-        }
-        vis.bubble.visible = false;
-      }
-
-      // Face customer gently toward table
       this.playerRotY = Math.atan2(cust.x - this.playerX, cust.z - this.playerZ);
       this.playerRig.actionTimer = 0.28;
       this.playerRig.actionKind = 'serve';
       this.playerHeld = null;
       this.playerRig.setHeldVisual(null, this.mats);
 
-      this.audio.playServe();
-      this.spawnBurst(cust.x, 1.35, cust.z, dish === 'plated_burnt' ? 0x777777 : 0xf6cf65, coupleBonus > 0 ? 18 : 10);
-      const extras: string[] = [];
-      if (rushBonus > 0) extras.push(`+$${rushBonus} Rush`);
-      if (coupleBonus > 0) extras.push(`+$${coupleBonus} Couple ♥`);
-      if (cust.kind === 'critic' && dish !== 'plated_burnt') extras.push('2× Critic');
-      this.showToast(
-        dish === 'plated_burnt'
-          ? cust.kind === 'critic'
-            ? `Burnt dish! Critic ${cust.name} pays $0!`
-            : `Served burnt steak to ${cust.name}`
-          : extras.length > 0
-            ? `Served ${MENU_LABELS[cust.orderItem]} to ${cust.name}! (${extras.join(', ')})`
-            : `Served ${MENU_LABELS[cust.orderItem]} to ${cust.name}!`,
-        dish === 'plated_burnt' ? 'warn' : 'good',
-      );
+      this.completeCustomerServe(cust, dish, 'player');
       this.emitHud();
       return;
     }
@@ -894,6 +1277,7 @@ export class CafeEngine {
       this.dayEarnings += result.earnedMoney;
       this.screenShake = Math.min(0.4, this.screenShake + 0.14);
       this.spawnBurst(station.x, 1.45, station.z, 0xf6cf65, 14);
+      this.spawnFloatingPopup(station.x, 1.85, station.z, `+$${result.earnedMoney}`, 'cash', 'Tips');
       this.persist();
     }
 
@@ -915,6 +1299,115 @@ export class CafeEngine {
     this.emitHud();
   }
 
+  private completeCustomerServe(
+    cust: CustomerData,
+    dish: 'plated_steak' | 'plated_garlic_steak' | 'house_latte' | 'berry_cake' | 'plated_burnt',
+    source: 'player' | 'barista',
+  ): void {
+    const rushNow = getRushHourStatus(this.day, this.dayTimeRemaining, ECONOMY.dayDurationSec);
+    const isFresh = dish !== 'plated_burnt';
+    const rushBonus = rushNow.active && isFresh ? ECONOMY.rushHourTip : 0;
+    const coupleBonus =
+      cust.kind === 'couple' &&
+      cust.groupId !== null &&
+      isFresh &&
+      this.customers.some(
+        (other) => other.id !== cust.id && other.groupId === cust.groupId && other.hasFood,
+      )
+        ? ECONOMY.coupleBonusTip
+        : 0;
+    const eventBonus = getEventDishBonus(this.dailyEvent, dish, cust.kind);
+
+    let comboBonus = 0;
+    if (isFresh) {
+      this.comboStreak += 1;
+      if (this.comboStreak > this.bestCombo) this.bestCombo = this.comboStreak;
+      comboBonus = getComboBonusTip(this.comboStreak);
+      const starGain = cust.kind === 'critic' ? 0.25 : 0.08;
+      this.starRating = updateStarRating(this.starRating, starGain);
+      if (comboBonus > 0) {
+        this.audio.playCombo(this.comboStreak);
+        this.spawnFloatingPopup(
+          cust.x,
+          2.25,
+          cust.z,
+          `${this.comboStreak}× COMBO`,
+          'combo',
+          `+$${comboBonus}`,
+        );
+      }
+      if (cust.kind === 'critic') {
+        this.spawnFloatingPopup(cust.x, 2.7, cust.z, '★ +0.25', 'star', 'Critic Loved It!');
+      }
+    } else {
+      this.comboStreak = 0;
+      const starDrop = cust.kind === 'critic' ? -0.4 : -0.18;
+      this.starRating = updateStarRating(this.starRating, starDrop);
+      this.spawnFloatingPopup(cust.x, 2.25, cust.z, `★ ${starDrop.toFixed(2)}`, 'warn', 'Burnt!');
+    }
+
+    cust.hasFood = true;
+    cust.servedDish = dish;
+    cust.state = 'EATING';
+    cust.stateTimer = ECONOMY.eatDurationSec;
+    cust.paymentAmount =
+      calculateOrderPayment(dish, cust.patience, cust.kind) +
+      rushBonus +
+      coupleBonus +
+      eventBonus +
+      comboBonus;
+
+    // Place finished dish visibly on the dining table in front of the customer!
+    const vis = this.customerVisuals.get(cust.id);
+    if (vis && cust.seatId) {
+      const anchor = this.cafe.tablePlateAnchors.get(cust.seatId);
+      if (anchor) {
+        const plateMesh = buildItemMesh(dish, this.mats);
+        plateMesh.scale.setScalar(dish === 'house_latte' ? 1.0 : 0.95);
+        anchor.add(plateMesh);
+        vis.servedPlate = plateMesh;
+      }
+      vis.bubble.visible = false;
+    }
+
+    this.audio.playServe();
+    this.spawnBurst(
+      cust.x,
+      1.35,
+      cust.z,
+      isFresh ? 0xf6cf65 : 0x777777,
+      coupleBonus > 0 || eventBonus > 0 ? 18 : 10,
+    );
+
+    if (isFresh) {
+      this.processMissionEvent({
+        type: 'served',
+        dish: cust.orderItem,
+        isRush: rushNow.active,
+        comboStreak: this.comboStreak,
+      });
+    }
+
+    const extras: string[] = [];
+    if (comboBonus > 0) extras.push(`+$${comboBonus} ${this.comboStreak}×`);
+    if (eventBonus > 0) extras.push(`+$${eventBonus} Event`);
+    if (rushBonus > 0) extras.push(`+$${rushBonus} Rush`);
+    if (coupleBonus > 0) extras.push(`+$${coupleBonus} Couple`);
+    if (cust.kind === 'critic' && isFresh) extras.push('2× Critic');
+    if (source === 'barista') extras.push('Helper');
+
+    this.showToast(
+      !isFresh
+        ? cust.kind === 'critic'
+          ? `Burnt dish! Critic ${cust.name} pays $0!`
+          : `Served burnt steak to ${cust.name}`
+        : extras.length > 0
+          ? `Served ${MENU_LABELS[cust.orderItem]} to ${cust.name}! (${extras.join(', ')})`
+          : `Served ${MENU_LABELS[cust.orderItem]} to ${cust.name}!`,
+      isFresh ? 'good' : 'warn',
+    );
+  }
+
   private createCustomerEntity(
     seat: SeatDef,
     kind: CustomerKind,
@@ -933,7 +1426,11 @@ export class CafeEngine {
     const pool: MenuId[] = this.activeMenus.length > 0 ? this.activeMenus : ['fried_steak'];
     const orderItem = pool[Math.floor(Math.random() * pool.length)];
     const stats = getEffectiveStats(this.upgrades);
+    const openingPatienceMult = this.dailyEvent.id === 'cozy_opening' ? 1.12 : 1.0;
+    const starPatienceMult = 0.92 + (this.starRating - 1) * 0.04; // 0.92..1.08
+    const basePatience = stats.customerPatienceSec * openingPatienceMult * starPatienceMult;
 
+    const isPatioSeat = seat.tableNumber === 5 || seat.tableNumber === 6;
     const cust: CustomerData = {
       id,
       name,
@@ -949,13 +1446,13 @@ export class CafeEngine {
       tableNumber: seat.tableNumber,
       stateTimer: 0,
       patience: 1,
-      maxPatience: kind === 'critic' ? stats.customerPatienceSec * 0.7 : stats.customerPatienceSec,
+      maxPatience: kind === 'critic' ? basePatience * 0.7 : basePatience,
       orderItem,
       hasFood: false,
       servedDish: null,
       paymentAmount: 0,
       paidAtRegister: false,
-      path: [{ x: ROOM_BOUNDS.doorX, z: 4.75 }],
+      path: [{ x: ROOM_BOUNDS.doorX, z: isPatioSeat ? 6.65 : 4.75 }],
     };
 
     this.customers.push(cust);
@@ -978,7 +1475,7 @@ export class CafeEngine {
     if (cleanSeats.length === 0) return;
 
     const rush = getRushHourStatus(this.day, this.dayTimeRemaining, ECONOMY.dayDurationSec);
-    const pacing = getDayPacing(this.day, rush.active);
+    const pacing = getDayPacing(this.day, rush.active, this.expansions);
     const hasActiveCritic = this.customers.some((c) => c.kind === 'critic');
 
     // Find tables where BOTH seats are empty and clean (eligible for Couples on Day 2+)
@@ -990,8 +1487,9 @@ export class CafeEngine {
     }
     const emptyPairs = Array.from(freeTables.values()).filter((pair) => pair.length === 2);
 
+    const criticChance = this.dailyEvent.id === 'critic_day' ? 0.36 : 0.18;
     const roll = Math.random();
-    if (this.day >= 2 && !hasActiveCritic && roll < 0.18) {
+    if (this.day >= 2 && !hasActiveCritic && roll < criticChance) {
       this.createCustomerEntity(cleanSeats[0], 'critic', null, 0);
       this.audio.playDoorBell();
       this.showToast('★ Food Critic arrived! (0.7× patience, 2× pay!)', 'warn');
@@ -1002,7 +1500,7 @@ export class CafeEngine {
       this.day >= 2 &&
       emptyPairs.length > 0 &&
       this.customers.length + 2 <= pacing.maxCustomers &&
-      roll < 0.48
+      roll < criticChance + 0.3
     ) {
       const pair = emptyPairs[0];
       const groupId = `grp_${this.customerCounter + 1}`;
@@ -1044,11 +1542,11 @@ export class CafeEngine {
 
         case 'FINDING_TABLE': {
           if (seat) {
-            c.path = findPath(c.x, c.z, seat.standX, seat.standZ, this.obstacles, 0.34);
+            c.path = findPath(c.x, c.z, seat.standX, seat.standZ, this.obstacles, 0.34, this.expansions);
             c.state = 'WALKING_TO_TABLE';
           } else {
             c.state = 'LEAVING';
-            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, 4.75, this.obstacles, 0.34);
+            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, 4.75, this.obstacles, 0.34, this.expansions);
             c.path.push({ x: ROOM_BOUNDS.doorX, z: ROOM_BOUNDS.outsideZ });
           }
           break;
@@ -1102,14 +1600,19 @@ export class CafeEngine {
           if (c.patience <= 0) {
             vis.bubble.visible = false;
             this.ordersMissed += 1;
+            this.comboStreak = 0;
+            const drop = c.kind === 'critic' ? -0.45 : -0.25;
+            this.starRating = updateStarRating(this.starRating, drop);
+            this.spawnFloatingPopup(c.x, 2.2, c.z, `★ ${drop.toFixed(2)}`, 'warn', 'Walked Out');
             this.showToast(`${c.name} waited too long and left`, 'warn');
             if (seat) {
               seat.occupiedBy = null;
               c.x = seat.standX;
               c.z = seat.standZ;
             }
+            const exitZ = seat && (seat.tableNumber === 5 || seat.tableNumber === 6) ? 6.85 : 4.75;
             c.state = 'LEAVING';
-            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, 4.75, this.obstacles, 0.34);
+            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, exitZ, this.obstacles, 0.34, this.expansions);
             c.path.push({ x: ROOM_BOUNDS.doorX, z: ROOM_BOUNDS.outsideZ });
           }
           break;
@@ -1117,6 +1620,26 @@ export class CafeEngine {
 
         case 'EATING': {
           vis.rig.updateAnimation(dt, 'eat', false, 0);
+          // Delicate rising steam on freshly served hot dishes
+          if (
+            seat &&
+            (c.servedDish === 'plated_steak' ||
+              c.servedDish === 'plated_garlic_steak' ||
+              c.servedDish === 'house_latte') &&
+            Math.random() < dt * 2.2
+          ) {
+            this.spawnParticle(
+              seat.plateX + (Math.random() - 0.5) * 0.14,
+              1.02,
+              seat.plateZ + (Math.random() - 0.5) * 0.14,
+              (Math.random() - 0.5) * 0.06,
+              0.55,
+              (Math.random() - 0.5) * 0.06,
+              0.85,
+              0.34,
+              0xfff8ef,
+            );
+          }
           c.stateTimer -= dt;
           if (c.stateTimer <= 0) {
             c.state = 'PAYING';
@@ -1175,6 +1698,14 @@ export class CafeEngine {
 
             this.audio.playCash();
             this.spawnBurst(c.x, 1.55, c.z, 0xf6cf65, 14);
+            this.spawnFloatingPopup(
+              c.x,
+              1.95,
+              c.z,
+              `+$${amount}`,
+              'cash',
+              bonusTip > 0 ? `+$${bonusTip} tip` : undefined,
+            );
             this.showToast(
               bonusTip > 0
                 ? `${c.name} paid $${amount}! (+$${bonusTip} tip at Cashier)`
@@ -1188,8 +1719,9 @@ export class CafeEngine {
               c.x = seat.standX;
               c.z = seat.standZ;
             }
+            const exitZ = seat && (seat.tableNumber === 5 || seat.tableNumber === 6) ? 6.85 : 4.75;
             c.state = 'LEAVING';
-            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, 4.75, this.obstacles, 0.34);
+            c.path = findPath(c.x, c.z, ROOM_BOUNDS.doorX, exitZ, this.obstacles, 0.34, this.expansions);
             c.path.push({ x: ROOM_BOUNDS.doorX, z: ROOM_BOUNDS.outsideZ });
           }
           break;
@@ -1244,6 +1776,315 @@ export class CafeEngine {
     return false;
   }
 
+  private moveActorAlongPath(actor: StaffActor, dt: number): boolean {
+    if (actor.path.length === 0) return true;
+    const wp = actor.path[0];
+    const dx = wp.x - actor.x;
+    const dz = wp.z - actor.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.16) {
+      actor.path.shift();
+      return actor.path.length === 0;
+    }
+    const step = Math.min(dist, actor.speed * dt);
+    actor.x += (dx / dist) * step;
+    actor.z += (dz / dist) * step;
+    const targetRot = Math.atan2(dx, dz);
+    let diff = targetRot - actor.rotY;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    actor.rotY += diff * Math.min(1, 10 * dt);
+    return false;
+  }
+
+  private updateStaff(dt: number): void {
+    const busser = this.staffActors.get('busser');
+    if (busser && this.staff.busser.hired && this.staff.busser.active) {
+      this.updateBusserAI(busser, dt);
+      busser.rig.root.position.set(busser.x, 0, busser.z);
+      busser.rig.root.rotation.y = busser.rotY;
+    }
+    const barista = this.staffActors.get('barista');
+    if (barista && this.staff.barista.hired && this.staff.barista.active) {
+      this.updateBaristaAI(barista, dt);
+      barista.rig.root.position.set(barista.x, 0, barista.z);
+      barista.rig.root.rotation.y = barista.rotY;
+    }
+  }
+
+  private updateBusserAI(actor: StaffActor, dt: number): void {
+    const sink = this.stations.find((s) => s.kind === 'sink');
+    if (actor.task === 'to_sink') {
+      const arrived = this.moveActorAlongPath(actor, dt);
+      actor.rig.updateAnimation(dt, arrived ? 'idle' : 'walk', true, 1);
+      if (arrived && sink) {
+        if (sink.dirtyCount < 6) {
+          sink.dirtyCount += 1;
+          actor.held = null;
+          actor.rig.setHeldVisual(null, this.mats);
+          actor.task = 'idle';
+          actor.targetId = null;
+          this.syncStationVisual(sink);
+          this.audio.playPlace();
+          this.spawnBurst(sink.x - 0.1, 1.2, sink.z, 0x8ad8fa, 5);
+        }
+      }
+      return;
+    }
+
+    if (actor.task === 'to_seat_clear' && actor.targetId) {
+      const seat = this.seats.find((s) => s.id === actor.targetId);
+      if (!seat || !seat.dirtyPlate || seat.occupiedBy) {
+        actor.task = 'idle';
+        actor.targetId = null;
+        actor.path = [];
+        return;
+      }
+      const arrived = this.moveActorAlongPath(actor, dt);
+      actor.rig.updateAnimation(dt, arrived ? 'idle' : 'walk', false, 1);
+      if (arrived) {
+        seat.dirtyPlate = false;
+        const dirtyMesh = this.seatDirtyVisuals.get(seat.id);
+        if (dirtyMesh) {
+          dirtyMesh.parent?.remove(dirtyMesh);
+          this.seatDirtyVisuals.delete(seat.id);
+        }
+        actor.held = { kind: 'dirty_plate' };
+        actor.rig.setHeldVisual('dirty_plate', this.mats);
+        this.processMissionEvent({ type: 'cleared_plate' });
+        this.audio.playPickup();
+        if (sink) {
+          actor.task = 'to_sink';
+          actor.targetId = sink.id;
+          actor.path = findPath(
+            actor.x,
+            actor.z,
+            sink.interactX,
+            sink.interactZ,
+            this.obstacles,
+            0.32,
+            this.expansions,
+          );
+        }
+      }
+      return;
+    }
+
+    // Idle: look for any dirty plate left on an empty seat
+    const dirtySeat = this.seats.find((s) => s.dirtyPlate && !s.occupiedBy);
+    if (dirtySeat) {
+      actor.task = 'to_seat_clear';
+      actor.targetId = dirtySeat.id;
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        dirtySeat.standX,
+        dirtySeat.standZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+      actor.rig.updateAnimation(dt, 'walk', false, 0.8);
+      return;
+    }
+
+    const arrivedHome = this.moveActorAlongPath(actor, dt);
+    if (arrivedHome && Math.hypot(actor.x - actor.homeX, actor.z - actor.homeZ) > 0.35) {
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        actor.homeX,
+        actor.homeZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+    }
+    actor.rig.updateAnimation(dt, arrivedHome ? 'idle' : 'walk', actor.held !== null, 0.7);
+  }
+
+  private updateBaristaAI(actor: StaffActor, dt: number): void {
+    const coffee = this.stations.find((s) => s.kind === 'coffee_bar');
+    const pastry = this.stations.find((s) => s.kind === 'pastry_case');
+
+    // If holding a finished drink/pastry, deliver it to the matching waiting customer
+    if (actor.held?.kind === 'house_latte' || actor.held?.kind === 'berry_cake') {
+      const targetMenu: MenuId = actor.held.kind;
+      let cust = this.customers.find(
+        (c) => c.id === actor.targetId && c.state === 'WAITING_FOR_FOOD' && c.orderItem === targetMenu,
+      );
+      if (!cust) {
+        cust = this.customers
+          .filter((c) => c.state === 'WAITING_FOR_FOOD' && c.orderItem === targetMenu)
+          .sort((a, b) => a.patience - b.patience)[0];
+        if (cust) {
+          const seat = this.seats.find((s) => s.id === cust!.seatId);
+          actor.targetId = cust.id;
+          actor.task = 'to_customer_serve';
+          actor.path = findPath(
+            actor.x,
+            actor.z,
+            seat ? seat.standX : cust.x,
+            seat ? seat.standZ : cust.z,
+            this.obstacles,
+            0.32,
+            this.expansions,
+          );
+        } else {
+          // Put held item back down gently on serving counter if available, or wait at home
+          actor.rig.updateAnimation(dt, 'idle', true, 0);
+          return;
+        }
+      }
+      const arrived = this.moveActorAlongPath(actor, dt);
+      actor.rig.updateAnimation(dt, arrived ? 'idle' : 'walk', true, 1);
+      if (arrived) {
+        const dish = actor.held.kind;
+        actor.held = null;
+        actor.rig.setHeldVisual(null, this.mats);
+        actor.task = 'idle';
+        actor.targetId = null;
+        this.completeCustomerServe(cust, dish, 'barista');
+      }
+      return;
+    }
+
+    if (actor.task === 'to_station_pickup' && actor.targetId) {
+      const st = this.stations.find((s) => s.id === actor.targetId);
+      if (!st) {
+        actor.task = 'idle';
+        return;
+      }
+      const arrived = this.moveActorAlongPath(actor, dt);
+      actor.rig.updateAnimation(dt, arrived ? 'idle' : 'walk', false, 1);
+      if (arrived) {
+        if (st.kind === 'coffee_bar' && st.brewState === 'ready') {
+          st.brewState = 'idle';
+          st.brewProgress = 0;
+          actor.held = { kind: 'house_latte' };
+          actor.rig.setHeldVisual('house_latte', this.mats);
+          this.syncStationVisual(st);
+          this.audio.playPickup();
+        } else if (st.kind === 'pastry_case' && st.bakeState === 'ready') {
+          st.bakeState = 'idle';
+          st.bakeProgress = 0;
+          actor.held = { kind: 'berry_cake' };
+          actor.rig.setHeldVisual('berry_cake', this.mats);
+          this.syncStationVisual(st);
+          this.audio.playPickup();
+        }
+        actor.task = 'idle';
+        actor.targetId = null;
+      }
+      return;
+    }
+
+    if (actor.task === 'to_station_start' && actor.targetId) {
+      const st = this.stations.find((s) => s.id === actor.targetId);
+      if (!st) {
+        actor.task = 'idle';
+        return;
+      }
+      const arrived = this.moveActorAlongPath(actor, dt);
+      actor.rig.updateAnimation(dt, arrived ? 'idle' : 'walk', false, 1);
+      if (arrived) {
+        if (st.kind === 'coffee_bar' && st.brewState === 'idle' && this.unlockedMenus.includes('house_latte')) {
+          st.brewState = 'brewing';
+          st.brewProgress = 0;
+          this.syncStationVisual(st);
+          this.audio.playSizzle();
+        } else if (st.kind === 'pastry_case' && st.bakeState === 'idle' && this.unlockedMenus.includes('berry_cake')) {
+          st.bakeState = 'baking';
+          st.bakeProgress = 0;
+          this.syncStationVisual(st);
+          this.audio.playSizzle();
+        }
+        actor.task = 'idle';
+        actor.targetId = null;
+      }
+      return;
+    }
+
+    // Idle decisions: prioritize picking up ready orders for waiting customers, then starting idle machines
+    const needsLatte = this.customers.some(
+      (c) => (c.state === 'WAITING_FOR_FOOD' || c.state === 'ORDERING') && c.orderItem === 'house_latte',
+    );
+    const needsCake = this.customers.some(
+      (c) => (c.state === 'WAITING_FOR_FOOD' || c.state === 'ORDERING') && c.orderItem === 'berry_cake',
+    );
+
+    if (needsLatte && coffee?.brewState === 'ready') {
+      actor.task = 'to_station_pickup';
+      actor.targetId = coffee.id;
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        coffee.interactX,
+        coffee.interactZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+      return;
+    }
+    if (needsCake && pastry?.bakeState === 'ready') {
+      actor.task = 'to_station_pickup';
+      actor.targetId = pastry.id;
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        pastry.interactX,
+        pastry.interactZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+      return;
+    }
+    if (needsLatte && coffee?.brewState === 'idle' && this.unlockedMenus.includes('house_latte')) {
+      actor.task = 'to_station_start';
+      actor.targetId = coffee.id;
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        coffee.interactX,
+        coffee.interactZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+      return;
+    }
+    if (needsCake && pastry?.bakeState === 'idle' && this.unlockedMenus.includes('berry_cake')) {
+      actor.task = 'to_station_start';
+      actor.targetId = pastry.id;
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        pastry.interactX,
+        pastry.interactZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+      return;
+    }
+
+    const arrivedHome = this.moveActorAlongPath(actor, dt);
+    if (arrivedHome && Math.hypot(actor.x - actor.homeX, actor.z - actor.homeZ) > 0.35) {
+      actor.path = findPath(
+        actor.x,
+        actor.z,
+        actor.homeX,
+        actor.homeZ,
+        this.obstacles,
+        0.32,
+        this.expansions,
+      );
+    }
+    actor.rig.updateAnimation(dt, arrivedHome ? 'idle' : 'walk', false, 0.7);
+  }
+
   private updatePlayer(dt: number): void {
     // Combine keyboard + virtual joystick in isometric screen space
     let inputX = this.joyX;
@@ -1283,6 +2124,7 @@ export class CafeEngine {
         ECONOMY.playerRadius,
         this.obstacles,
         false,
+        this.expansions,
       );
       this.playerX = resolved.x;
       this.playerZ = resolved.z;
@@ -1615,15 +2457,19 @@ export class CafeEngine {
 
   private positionTitleCamera(elapsed: number): void {
     const sway = Math.sin(elapsed * 0.28) * 1.4;
-    this.camera.position.set(14.5 + sway, 14.2, 16.2 - sway * 0.35);
+    const baseLookX = this.expansions.eastWing ? 1.5 : 0.0;
+    const baseLookZ = this.expansions.patio ? 0.65 : -0.35;
+    this.camera.position.set(baseLookX + 14.5 + sway, 14.2, baseLookZ + 16.5 - sway * 0.35);
     // Slightly higher look target shifts the cafe down cleanly below the title SVG!
-    this.camera.lookAt(0.0, 1.35, -0.35);
+    this.camera.lookAt(baseLookX, 1.35, baseLookZ);
   }
 
   private updateCameraFollow(dt: number): void {
     // Gently track player while keeping most of the cozy cafe framed
-    const desiredX = THREE.MathUtils.clamp(this.playerX * 0.42, -2.5, 2.5);
-    const desiredZ = THREE.MathUtils.clamp(this.playerZ * 0.42, -1.8, 1.8);
+    const maxClampX = this.expansions.eastWing ? 4.4 : 2.5;
+    const maxClampZ = this.expansions.patio ? 3.5 : 1.8;
+    const desiredX = THREE.MathUtils.clamp(this.playerX * 0.46, -2.5, maxClampX);
+    const desiredZ = THREE.MathUtils.clamp(this.playerZ * 0.46, -1.8, maxClampZ);
     const k = 1 - Math.exp(-5.0 * dt);
     this.camTarget.x += (desiredX - this.camTarget.x) * k;
     this.camTarget.z += (desiredZ - this.camTarget.z) * k;
@@ -1809,6 +2655,24 @@ export class CafeEngine {
 
     const rush = getRushHourStatus(this.day, this.dayTimeRemaining, ECONOMY.dayDurationSec);
 
+    const floatingPopupsHud: FloatingPopupHud[] = this.floatingPopups
+      .map((p) => {
+        const t = p.age / p.life;
+        const proj = this.projectToScreen(p.worldX, p.worldY + t * 1.15, p.worldZ);
+        if (!proj.visible) return null;
+        return {
+          id: p.id,
+          text: p.text,
+          subtext: p.subtext,
+          tone: p.tone,
+          screenX: proj.x,
+          screenY: proj.y,
+          opacity: t < 0.15 ? t / 0.15 : Math.max(0, 1 - (t - 0.15) / 0.85),
+          scale: t < 0.18 ? 0.75 + (t / 0.18) * 0.3 : 1.05 - t * 0.1,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
     this.onHudUpdate({
       phase: this.phase,
       money: this.money,
@@ -1836,6 +2700,27 @@ export class CafeEngine {
       ordersCompleted: this.ordersCompleted,
       dayEarnings: this.dayEarnings,
       burntItems: this.burntItems,
+      starRating: this.starRating,
+      comboStreak: this.comboStreak,
+      bestCombo: this.bestCombo,
+      dailyEvent: this.dailyEvent,
+      missions: this.missions.map((m) => ({ ...m })),
+      staff: {
+        busser: { ...this.staff.busser },
+        barista: { ...this.staff.barista },
+      },
+      staffWages: getDailyStaffWages(this.staff),
+      expansions: { ...this.expansions },
+      customization: {
+        ...this.customization,
+        unlockedWallThemes: [...this.customization.unlockedWallThemes],
+        unlockedAwningThemes: [...this.customization.unlockedAwningThemes],
+        unlockedFloorThemes: [...this.customization.unlockedFloorThemes],
+        unlockedDecor: [...this.customization.unlockedDecor],
+        activeDecor: [...this.customization.activeDecor],
+      },
+      floatingPopups: floatingPopupsHud,
+      musicMuted: this.audio.isMusicMuted(),
       summary: this.summary,
       toast: this.toast,
     });
@@ -1861,6 +2746,7 @@ export class CafeEngine {
     if (this.phase === 'title') {
       this.positionTitleCamera(this.tourTime);
       this.playerRig.updateAnimation(dt, 'idle', false, 0);
+      this.city.updateCityLife(dt);
       // Ambient espresso steam on title screen for living world feel
       this.steamTimer += dt;
       if (this.steamTimer > 0.35) {
@@ -1872,8 +2758,16 @@ export class CafeEngine {
       this.updatePlayer(dt);
       this.updateStations(dt);
       this.updateCustomers(dt);
+      this.updateStaff(dt);
+      this.city.updateCityLife(dt);
       this.updateParticles(dt);
       this.updateCameraFollow(dt);
+      for (let i = this.floatingPopups.length - 1; i >= 0; i--) {
+        this.floatingPopups[i].age += dt;
+        if (this.floatingPopups[i].age >= this.floatingPopups[i].life) {
+          this.floatingPopups.splice(i, 1);
+        }
+      }
 
       // Day clock, Rush Hour transitions (Day 2+), & customer spawning
       if (this.cafeOpen) {
@@ -1892,7 +2786,7 @@ export class CafeEngine {
         }
 
         this.spawnTimer -= dt;
-        const pacing = getDayPacing(this.day, rush.active);
+        const pacing = getDayPacing(this.day, rush.active, this.expansions);
         if (
           this.spawnTimer <= 0 &&
           this.customers.length < pacing.maxCustomers &&

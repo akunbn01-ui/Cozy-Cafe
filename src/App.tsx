@@ -5,12 +5,14 @@ import {
   Coffee,
   Droplets,
   Flame,
-  Lock,
+  ListChecks,
+  Music,
+  Palette,
   Pause,
   Play,
   RotateCcw,
-  ShoppingBag,
   Sparkles,
+  Star,
   Store,
   Trash2,
   UtensilsCrossed,
@@ -19,6 +21,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { CustomizePanel } from './components/CustomizePanel';
+import { DaySummaryModal } from './components/DaySummaryModal';
 import {
   CakeIcon,
   DirtyPlateIcon,
@@ -32,12 +36,19 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { CafeEngine } from './game/CafeEngine';
-import { defaultUpgrades, getDailyRent } from './game/rules';
+import {
+  defaultCustomization,
+  defaultExpansions,
+  defaultStaff,
+  defaultUpgrades,
+  generateDailyMissions,
+  getDailyEvent,
+  getDailyRent,
+} from './game/rules';
 import {
   ECONOMY,
   ITEM_LABELS,
   MENU_CATALOG,
-  UPGRADE_CATALOG,
   type GraphicsQuality,
   type HudSnapshot,
 } from './game/types';
@@ -76,6 +87,17 @@ const INITIAL_HUD: HudSnapshot = {
   ordersCompleted: 0,
   dayEarnings: 0,
   burntItems: 0,
+  starRating: 3.0,
+  comboStreak: 0,
+  bestCombo: 0,
+  dailyEvent: getDailyEvent(1, ['fried_steak']),
+  missions: generateDailyMissions(1, ['fried_steak']),
+  staff: defaultStaff(),
+  staffWages: 0,
+  expansions: defaultExpansions(),
+  customization: defaultCustomization(),
+  floatingPopups: [],
+  musicMuted: false,
   summary: null,
   toast: null,
 };
@@ -86,7 +108,8 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [quality, setQuality] = useState<GraphicsQuality>('medium');
   const [muted, setMuted] = useState(false);
-  const [shopTab, setShopTab] = useState<'menu' | 'upgrades'>('menu');
+  const [showCustomize, setShowCustomize] = useState(false);
+  const [showMissions, setShowMissions] = useState(false);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -120,7 +143,13 @@ export default function App() {
     if (engineRef.current) setMuted(engineRef.current.isMuted());
   };
 
+  const handleToggleMusic = () => {
+    engineRef.current?.toggleMusicMute();
+  };
+
   const handleStart = (advanceDay = false) => {
+    setShowCustomize(false);
+    setShowMissions(false);
     (document.activeElement as HTMLElement | null)?.blur?.();
     engineRef.current?.startNewDay(advanceDay);
   };
@@ -179,13 +208,19 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                data-testid="btn-title-style"
+                onClick={() => setShowCustomize(true)}
+                className="cafe-btn cafe-panel flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold text-[#3D2415] hover:bg-[#EFE0C7]"
+              >
+                <Palette className="h-3.5 w-3.5 text-[#E46C55]" />
+                <span>Style</span>
+              </button>
               <PWAInstallButton />
             </div>
 
-            <p
-              className="text-center text-xs sm:text-sm font-bold text-[#3D2415]"
-              style={{ textShadow: '0 1px 0 rgba(255,248,236,0.9)' }}
-            >
+            <p className="rounded-full border border-[#3D2415]/15 bg-[#FFF9F0]/88 px-3.5 py-1 text-center text-[11px] sm:text-xs font-bold text-[#3D2415] shadow-sm">
               WASD / Joystick Move · Space / E / Action Button Interact · P Pause
             </p>
           </div>
@@ -196,7 +231,7 @@ export default function App() {
       {hud.phase === 'playing' && (
         <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2.5 sm:p-4">
           {/* Top Perimeter Row */}
-          <div className="flex items-start justify-between gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-1.5 sm:gap-2">
             {/* Top-Left: Day, Money & Cafe Open/Close */}
             <div className="pointer-events-auto flex flex-col gap-1.5">
               <div className="cafe-panel flex items-center gap-1.5 sm:gap-3 rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2">
@@ -257,6 +292,17 @@ export default function App() {
                   <span className="tabular-nums">{hud.cleanPlates}</span>
                 </div>
 
+                <div className="h-5 sm:h-6 w-[2px] rounded bg-[#D9C3A3]" />
+
+                <div
+                  data-testid="hud-stars"
+                  className="flex items-center gap-0.5 text-xs font-extrabold text-[#3D2415]"
+                  title="Cafe Star Rating"
+                >
+                  <Star className="h-3.5 w-3.5 fill-[#F0B429] text-[#B87D0E]" />
+                  <span className="tabular-nums">{hud.starRating.toFixed(1)}</span>
+                </div>
+
                 {hud.dirtyPlatesOnTables > 0 && (
                   <div
                     data-testid="hud-dirty-alert"
@@ -276,6 +322,31 @@ export default function App() {
                     <Flame className="h-3 w-3 fill-[#E46C55] text-[#A62428]" />
                     <span className="hidden sm:inline">{hud.rushHourLabel}</span>
                     <span>+${ECONOMY.rushHourTip}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Daily Event + Combo Streak strip */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  data-testid="hud-daily-event"
+                  className="cafe-panel hidden sm:flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[10px] font-extrabold text-[#3D2415]"
+                  title={hud.dailyEvent.shortHint}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ backgroundColor: hud.dailyEvent.accentColor }}
+                  />
+                  <span>{hud.dailyEvent.label}</span>
+                  <span className="text-[#8C6140]">· {hud.dailyEvent.shortHint}</span>
+                </div>
+                {hud.comboStreak >= 2 && (
+                  <div
+                    data-testid="hud-combo"
+                    className="flex items-center gap-1 rounded-xl border-2 border-[#B33920] bg-[#FFF4D6] px-2.5 py-1 text-[11px] font-black text-[#A62428] shadow-[0_2px_0_rgba(61,36,21,0.2)]"
+                  >
+                    <Sparkles className="h-3 w-3 text-[#D9821E]" />
+                    <span>{hud.comboStreak}× Combo</span>
                   </div>
                 )}
               </div>
@@ -416,13 +487,31 @@ export default function App() {
             )}
 
             {/* Top-Right: Utility Icon Buttons */}
-            <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div className="pointer-events-auto relative ml-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
               {hud.pendingCash > 0 && (
                 <div className="cafe-panel hidden sm:flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold text-[#2F5B35]">
                   <span>Tip</span>
                   <span className="tabular-nums">${hud.pendingCash}</span>
                 </div>
               )}
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-missions"
+                aria-label="Daily missions"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setShowMissions((prev) => !prev);
+                }}
+                className={`cafe-btn cafe-panel flex h-9 sm:h-10 items-center gap-1 rounded-xl px-2 text-[11px] font-extrabold whitespace-nowrap ${
+                  showMissions ? 'ring-2 ring-[#4F7F56] bg-[#EDF7EE]' : 'text-[#3D2415] hover:bg-[#EFE0C7]'
+                }`}
+              >
+                <ListChecks className="h-4 w-4 text-[#4F7F56]" />
+                <span className="tabular-nums">
+                  {hud.missions.filter((m) => m.completed).length}/{hud.missions.length}
+                </span>
+              </button>
               <button
                 type="button"
                 tabIndex={-1}
@@ -435,6 +524,21 @@ export default function App() {
               >
                 <span className="sm:hidden">End</span>
                 <span className="hidden sm:inline">End Day</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-music-toggle"
+                aria-label={hud.musicMuted ? 'Unmute music' : 'Mute music'}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleMusic();
+                }}
+                className={`cafe-btn cafe-panel flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl hover:bg-[#EFE0C7] ${
+                  hud.musicMuted ? 'text-[#8C6140] opacity-65' : 'text-[#4F7F56]'
+                }`}
+              >
+                <Music className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
               <button
                 type="button"
@@ -460,6 +564,70 @@ export default function App() {
               >
                 <Pause className="h-4 w-4 sm:h-5 sm:w-5" />
               </button>
+
+              {/* Collapsible Daily Missions & Event Popover */}
+              {showMissions && (
+                <div
+                  data-testid="missions-popover"
+                  className="cafe-panel absolute right-0 top-11 sm:top-12 z-20 flex w-64 flex-col gap-2 rounded-2xl p-3 text-left"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#4F7F56]">
+                      Today&apos;s Event
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMissions(false)}
+                      className="rounded-lg p-0.5 text-[#6E4325] hover:bg-[#EFE0C7]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="rounded-xl bg-[#F5EBD6] px-2.5 py-1.5">
+                    <div className="text-xs font-extrabold text-[#3D2415]">
+                      {hud.dailyEvent.label}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#6E4325]">
+                      {hud.dailyEvent.shortHint}
+                    </div>
+                  </div>
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-[#8C6140]">
+                    Daily Missions
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {hud.missions.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`rounded-xl border px-2.5 py-1.5 ${
+                          m.completed
+                            ? 'border-[#4F7F56] bg-[#EDF7EE]'
+                            : 'border-[#DFD0B8] bg-[#FFFDF8]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold text-[#3D2415]">
+                          <span>{m.label}</span>
+                          <span className={m.completed ? 'text-[#237A3A]' : 'text-[#B86812]'}>
+                            {m.completed ? 'Done!' : `+$${m.reward}`}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#E5D3B8]">
+                            <div
+                              className={`h-full rounded-full ${
+                                m.completed ? 'bg-[#3CA358]' : 'bg-[#E99B3C]'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.round((m.progress / m.target) * 100))}%` }}
+                            />
+                          </div>
+                          <span className="tabular-nums text-[10px] font-bold text-[#6E4325]">
+                            {m.progress}/{m.target}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -683,9 +851,46 @@ export default function App() {
             </div>
           )}
 
+          {/* World-space floating cash, combo & star popups */}
+          {hud.floatingPopups.map((p) => (
+            <div
+              key={p.id}
+              className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+              style={{
+                left: `${p.screenX}px`,
+                top: `${p.screenY}px`,
+                opacity: p.opacity,
+                transform: `translate(-50%, -50%) scale(${p.scale})`,
+              }}
+            >
+              <span
+                className={`font-display text-lg sm:text-xl font-bold leading-none whitespace-nowrap ${
+                  p.tone === 'cash'
+                    ? 'text-[#237A3A]'
+                    : p.tone === 'combo'
+                      ? 'text-[#D97706]'
+                      : p.tone === 'star'
+                        ? 'text-[#B87D0E]'
+                        : 'text-[#A62428]'
+                }`}
+                style={{ textShadow: '0 2px 0 #FFF8EC, 0 -1px 0 #FFF8EC, 1px 0 0 #FFF8EC, -1px 0 0 #FFF8EC' }}
+              >
+                {p.text}
+              </span>
+              {p.subtext && (
+                <span
+                  className="text-[10px] font-black text-[#3D2415] whitespace-nowrap"
+                  style={{ textShadow: '0 1px 0 #FFF8EC' }}
+                >
+                  {p.subtext}
+                </span>
+              )}
+            </div>
+          ))}
+
           {/* Subtle status toast */}
           {hud.toast && (
-            <div className="pointer-events-none fixed left-1/2 top-16 sm:top-20 z-20 -translate-x-1/2">
+            <div className="pointer-events-none fixed left-1/2 top-28 sm:top-20 z-20 -translate-x-1/2">
               <div
                 className={`rounded-xl border-2 border-[#3D2415] px-3.5 py-1.5 text-xs sm:text-sm font-extrabold shadow-[0_4px_0_rgba(61,36,21,0.2)] whitespace-nowrap ${
                   hud.toast.tone === 'good'
@@ -835,7 +1040,29 @@ export default function App() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-extrabold uppercase text-[#8C6140]">Graphics Quality</span>
+              <div className="flex items-center justify-between text-xs font-extrabold uppercase text-[#8C6140]">
+                <span>Daily Missions</span>
+                <span>{hud.dailyEvent.label}</span>
+              </div>
+              <div className="flex flex-col gap-1 text-left">
+                {hud.missions.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
+                      m.completed ? 'bg-[#EDF7EE] text-[#237A3A]' : 'bg-[#F5EBD6] text-[#3D2415]'
+                    }`}
+                  >
+                    <span>{m.label}</span>
+                    <span className="tabular-nums font-extrabold">
+                      {m.completed ? 'Done!' : `${m.progress}/${m.target}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-extrabold uppercase text-[#8C6140]">Graphics &amp; Audio</span>
               <div className="flex justify-center gap-1.5 rounded-xl bg-[#EFE0C7] p-1">
                 {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
                   <button
@@ -851,6 +1078,28 @@ export default function App() {
                     {q}
                   </button>
                 ))}
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleMusic}
+                  className={`cafe-btn flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 py-1.5 text-xs font-extrabold ${
+                    hud.musicMuted
+                      ? 'border-[#D9C3A3] bg-[#F5EBD6] text-[#8C6140]'
+                      : 'border-[#4F7F56] bg-[#EDF7EE] text-[#2F5B35]'
+                  }`}
+                >
+                  <Music className="h-3.5 w-3.5" />
+                  <span>{hud.musicMuted ? 'Music OFF' : 'Music ON'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomize(true)}
+                  className="cafe-btn flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#D9C3A3] bg-[#FFF8EC] py-1.5 text-xs font-extrabold text-[#3D2415]"
+                >
+                  <Palette className="h-3.5 w-3.5 text-[#E46C55]" />
+                  <span>Customize</span>
+                </button>
               </div>
             </div>
 
@@ -886,280 +1135,70 @@ export default function App() {
         </div>
       )}
 
-      {/* ────────────────── END-OF-DAY SUMMARY, MENU & SHOP MODAL ────────────────── */}
-      {hud.phase === 'gameover' && hud.summary && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#3D2415]/52 p-3 sm:p-4">
-          <div className="cafe-panel flex max-h-[94vh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-3xl p-4 sm:p-5">
-            {/* Header & Balance */}
+      {/* ────────────────── LIVE CUSTOMIZE MODAL (Title & Pause) ────────────────── */}
+      {showCustomize && (hud.phase === 'title' || hud.phase === 'paused') && (
+        <div
+          data-testid="customize-modal"
+          className="fixed inset-0 z-40 flex items-center justify-end bg-[#3D2415]/28 p-3 sm:p-5"
+        >
+          <div className="cafe-panel flex max-h-[92vh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-3xl p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-left">
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#4F7F56]">
-                  Day {hud.summary.day} Complete
-                </p>
-                <h2 className="font-display text-2xl sm:text-3xl font-bold leading-tight text-[#3D2415]">
-                  {hud.summary.isBankrupt ? 'Cafe Bankrupt!' : 'Daily Summary & Prep'}
+              <div className="flex items-center gap-2">
+                <Palette className="h-5 w-5 text-[#E46C55]" />
+                <h2 className="font-display text-xl font-bold text-[#3D2415]">
+                  Customize Cafe
                 </h2>
               </div>
-              <div className="flex items-center gap-1.5 rounded-2xl border-2 border-[#3D2415] bg-[#F5EBD6] px-3 py-1.5">
-                <Wallet className="h-4 w-4 text-[#4F7F56]" />
-                <span
-                  data-testid="shop-money"
-                  className={`font-display tabular-nums text-lg font-bold ${
-                    hud.money < 0 ? 'text-[#A62428]' : 'text-[#2F5B35]'
-                  }`}
-                >
+              <div className="flex items-center gap-2">
+                <span className="flex items-center gap-1 rounded-xl border border-[#D9C3A3] bg-[#F5EBD6] px-2.5 py-1 text-xs font-extrabold text-[#2F5B35]">
+                  <Wallet className="h-3.5 w-3.5" />
                   ${hud.money}
                 </span>
-              </div>
-            </div>
-
-            {/* Compact Financial Ledger */}
-            <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-[#F5EBD6] p-2.5 text-center">
-              <div>
-                <div className="text-[9px] font-extrabold uppercase text-[#8C6140]">Sales</div>
-                <div className="font-display tabular-nums text-sm sm:text-base font-bold text-[#3D2415]">
-                  +${hud.summary.grossEarnings}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-extrabold uppercase text-[#8C6140]">
-                  Variety{hud.summary.varietyBonusRate > 0 ? ` +${Math.round(hud.summary.varietyBonusRate * 100)}%` : ''}
-                </div>
-                <div className="font-display tabular-nums text-sm sm:text-base font-bold text-[#237A3A]">
-                  +${hud.summary.varietyBonus}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-extrabold uppercase text-[#8C6140]">Rent</div>
-                <div className="font-display tabular-nums text-sm sm:text-base font-bold text-[#A62428]">
-                  -${hud.summary.rentBill}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-extrabold uppercase text-[#8C6140]">Net</div>
-                <div
-                  className={`font-display tabular-nums text-sm sm:text-base font-bold ${
-                    hud.summary.netProfit >= 0 ? 'text-[#2F5B35]' : 'text-[#A62428]'
-                  }`}
-                >
-                  {hud.summary.netProfit >= 0 ? '+' : ''}${hud.summary.netProfit}
-                </div>
-              </div>
-            </div>
-
-            {hud.summary.isBankrupt && (
-              <div className="rounded-xl border-2 border-[#A62428] bg-[#FDE5E5] px-3 py-2 text-xs font-extrabold text-[#7A2416]">
-                Cash dropped below $0 after paying rent. Start fresh from Day 1 to try again!
-              </div>
-            )}
-
-            {/* Tabs: Today's Menu vs Upgrades */}
-            {!hud.summary.isBankrupt && (
-              <>
-                <div className="flex gap-1.5 rounded-xl bg-[#EFE0C7] p-1">
-                  <button
-                    type="button"
-                    data-testid="tab-menu"
-                    onClick={() => setShopTab('menu')}
-                    className={`cafe-btn flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-extrabold ${
-                      shopTab === 'menu'
-                        ? 'bg-[#FFF8EC] text-[#3D2415] shadow-sm'
-                        : 'text-[#6E4325]'
-                    }`}
-                  >
-                    <UtensilsCrossed className="h-3.5 w-3.5" />
-                    <span>Today&apos;s Menu ({hud.activeMenus.length}/4)</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="tab-upgrades"
-                    onClick={() => setShopTab('upgrades')}
-                    className={`cafe-btn flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-extrabold ${
-                      shopTab === 'upgrades'
-                        ? 'bg-[#FFF8EC] text-[#3D2415] shadow-sm'
-                        : 'text-[#6E4325]'
-                    }`}
-                  >
-                    <ShoppingBag className="h-3.5 w-3.5" />
-                    <span>Upgrades</span>
-                  </button>
-                </div>
-
-                {shopTab === 'menu' ? (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between px-1 text-[11px] font-bold text-[#6E4325]">
-                      <span>Pick menus to sell tomorrow:</span>
-                      <span className="inline-flex items-center gap-1 text-[#237A3A]">
-                        <Sparkles className="h-3.5 w-3.5" />
-                        {hud.activeMenus.length >= 4
-                          ? '+40% Max Bonus'
-                          : hud.activeMenus.length === 3
-                            ? '+30% Bonus Active'
-                            : hud.activeMenus.length === 2
-                              ? '+15% Bonus Active'
-                              : '2+ menus = bonus!'}
-                      </span>
-                    </div>
-
-                    {MENU_CATALOG.map((item) => {
-                      const unlocked = hud.unlockedMenus.includes(item.id);
-                      const active = hud.activeMenus.includes(item.id);
-                      const canAfford = hud.money >= item.unlockPrice;
-                      return (
-                        <div
-                          key={item.id}
-                          className={`flex items-center justify-between gap-2 rounded-2xl border-2 px-3 py-2 ${
-                            active
-                              ? 'border-[#4F7F56] bg-[#EDF7EE]'
-                              : unlocked
-                                ? 'border-[#D9C3A3] bg-[#FFFDF8]'
-                                : 'border-[#D9C3A3] bg-[#F5EBD6]/80'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 text-left">
-                            {item.id === 'house_latte' ? (
-                              <LatteIcon className="h-7 w-7 shrink-0" />
-                            ) : item.id === 'berry_cake' ? (
-                              <CakeIcon className="h-7 w-7 shrink-0" />
-                            ) : item.id === 'garlic_steak' ? (
-                              <ItemBadgeIcon kind="plated_garlic_steak" className="h-7 w-7 shrink-0" />
-                            ) : (
-                              <ItemBadgeIcon kind="plated_steak" className="h-7 w-7 shrink-0" />
-                            )}
-                            <div>
-                              <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#3D2415]">
-                                <span>{item.label}</span>
-                                <span className="text-xs font-bold text-[#2F5B35]">
-                                  ${item.price}
-                                </span>
-                              </div>
-                              <div className="text-[10px] font-bold text-[#8C6140]">
-                                {item.stepsHint}
-                              </div>
-                            </div>
-                          </div>
-
-                          {unlocked ? (
-                            <button
-                              type="button"
-                              data-testid={`toggle-menu-${item.id}`}
-                              disabled={active && hud.activeMenus.length <= 1}
-                              onClick={() => engineRef.current?.toggleMenuForToday(item.id)}
-                              className={`cafe-btn flex shrink-0 items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-extrabold ${
-                                active
-                                  ? 'border-[#355C3B] bg-[#4F7F56] text-[#FFF8EC]'
-                                  : 'border-[#C9B290] bg-[#FFF8EC] text-[#6E4325]'
-                              } ${active && hud.activeMenus.length <= 1 ? 'opacity-80' : ''}`}
-                            >
-                              {active && <Check className="h-3.5 w-3.5" />}
-                              <span>{active ? 'ON' : 'OFF'}</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-testid={`unlock-menu-${item.id}`}
-                              disabled={!canAfford}
-                              onClick={() => engineRef.current?.buyMenuUnlock(item.id)}
-                              className={`cafe-btn flex shrink-0 items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-extrabold ${
-                                canAfford
-                                  ? 'border-[#3D2415] bg-[#F6CF65] text-[#3D2415]'
-                                  : 'border-[#C9B290] bg-[#E9DCC8] text-[#8C6140]'
-                              }`}
-                            >
-                              <Lock className="h-3 w-3" />
-                              <span>Unlock ${item.unlockPrice}</span>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {UPGRADE_CATALOG.map((u) => {
-                      const lv = hud.upgrades[u.id] ?? 0;
-                      const isMax = lv >= u.maxLevel;
-                      const cost = isMax ? 0 : u.costs[lv];
-                      const canAfford = !isMax && hud.money >= cost;
-                      return (
-                        <div
-                          key={u.id}
-                          className="flex flex-col justify-between gap-2 rounded-2xl border-2 border-[#D9C3A3] bg-[#FFFDF8] p-2.5 text-left"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-xs font-extrabold text-[#3D2415]">{u.label}</span>
-                              <div className="flex gap-0.5">
-                                {[0, 1, 2].map((pip) => (
-                                  <span
-                                    key={pip}
-                                    className={`h-2 w-2 rounded-full ${
-                                      pip < lv ? 'bg-[#4F7F56]' : 'bg-[#DFD0B8]'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                            <p className="mt-0.5 text-[10px] font-bold text-[#8C6140]">
-                              {u.effectHint}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            data-testid={`buy-upgrade-${u.id}`}
-                            disabled={isMax || !canAfford}
-                            onClick={() => engineRef.current?.buyUpgrade(u.id)}
-                            className={`cafe-btn w-full rounded-lg border-2 py-1 text-xs font-extrabold ${
-                              isMax
-                                ? 'border-[#A8C4AC] bg-[#E5F4E5] text-[#2F5B35]'
-                                : canAfford
-                                  ? 'border-[#3D2415] bg-[#F6CF65] text-[#3D2415]'
-                                  : 'border-[#D9C3A3] bg-[#EFE0C7] text-[#8C6140]'
-                            }`}
-                          >
-                            {isMax ? 'MAXED' : `Buy $${cost}`}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* Footer Action Buttons */}
-            <div className="flex flex-col gap-1.5 pt-1">
-              {hud.summary.isBankrupt ? (
                 <button
                   type="button"
-                  data-start="true"
-                  onClick={() => engineRef.current?.restartFreshCafe()}
-                  className="cafe-btn font-display flex items-center justify-center gap-2 rounded-2xl border-[3px] border-[#3D2415] bg-[#E46C55] py-2.5 text-lg font-bold text-[#FFF8EC] shadow-[0_4px_0_#3D2415]"
+                  data-testid="btn-close-customize"
+                  aria-label="Close customize"
+                  onClick={() => setShowCustomize(false)}
+                  className="cafe-btn rounded-xl p-1.5 text-[#6E4325] hover:bg-[#EFE0C7]"
                 >
-                  <RotateCcw className="h-5 w-5" />
-                  <span>Start Fresh (Day 1)</span>
+                  <X className="h-5 w-5" />
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={() => handleStart(false)}
-                  className="cafe-btn font-display flex items-center justify-center gap-2 rounded-2xl border-[3px] border-[#3D2415] bg-[#E46C55] py-2.5 text-lg font-bold text-[#FFF8EC] shadow-[0_4px_0_#3D2415]"
-                >
-                  <Play className="h-5 w-5 fill-current" />
-                  <span>Start Day {hud.summary.day + 1} (Rent ${getDailyRent(hud.summary.day + 1)})</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => engineRef.current?.goToTitle()}
-                className="cafe-btn rounded-xl py-1 text-xs font-extrabold text-[#6E4325] hover:bg-[#EFE0C7]"
-              >
-                Return to Title
-              </button>
+              </div>
             </div>
+            <CustomizePanel
+              money={hud.money}
+              customization={hud.customization}
+              expansions={hud.expansions}
+              onSetCafeName={(name) => engineRef.current?.setCafeName(name)}
+              onWallTheme={(id) => engineRef.current?.applyWallTheme(id)}
+              onAwningTheme={(id) => engineRef.current?.applyAwningTheme(id)}
+              onFloorTheme={(id) => engineRef.current?.applyFloorTheme(id)}
+              onToggleDecor={(id) => engineRef.current?.applyDecorToggle(id)}
+              onBuyExpansion={(id) => engineRef.current?.buyExpansion(id)}
+            />
           </div>
         </div>
+      )}
+
+      {/* ────────────────── END-OF-DAY SUMMARY, MENU, EXPAND, STAFF & STYLE MODAL ────────────────── */}
+      {hud.phase === 'gameover' && hud.summary && (
+        <DaySummaryModal
+          hud={hud}
+          onStartNextDay={() => handleStart(false)}
+          onRestartFresh={() => engineRef.current?.restartFreshCafe()}
+          onGoToTitle={() => engineRef.current?.goToTitle()}
+          onToggleMenu={(id) => engineRef.current?.toggleMenuForToday(id)}
+          onUnlockMenu={(id) => engineRef.current?.buyMenuUnlock(id)}
+          onBuyUpgrade={(id) => engineRef.current?.buyUpgrade(id)}
+          onBuyExpansion={(id) => engineRef.current?.buyExpansion(id)}
+          onHireStaff={(id) => engineRef.current?.hireStaff(id)}
+          onToggleStaff={(id) => engineRef.current?.toggleStaff(id)}
+          onSetCafeName={(name) => engineRef.current?.setCafeName(name)}
+          onWallTheme={(id) => engineRef.current?.applyWallTheme(id)}
+          onAwningTheme={(id) => engineRef.current?.applyAwningTheme(id)}
+          onFloorTheme={(id) => engineRef.current?.applyFloorTheme(id)}
+          onToggleDecor={(id) => engineRef.current?.applyDecorToggle(id)}
+        />
       )}
       <OfflineIndicator />
     </div>

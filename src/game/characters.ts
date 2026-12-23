@@ -67,6 +67,35 @@ export const BARISTA_STYLE: CharacterStyle = {
   blush: 0xeb8d7d,
 };
 
+export const BUSSER_STYLE: CharacterStyle = {
+  skin: 0xe6b48e,
+  hair: 0x2b211a,
+  hairStyle: 'short',
+  shirt: 0xeef5fa,
+  pants: 0x3b4d5e,
+  shoes: 0x4a3322,
+  apron: true,
+  apronColor: 0x4d8fb8,
+  scaleY: 0.96,
+  scaleXZ: 0.96,
+  blush: 0xd98070,
+};
+
+export const BARISTA_HELPER_STYLE: CharacterStyle = {
+  skin: 0xf2c8a4,
+  hair: 0x7c4625,
+  hairStyle: 'ponytail',
+  shirt: 0xfaf0df,
+  pants: 0x4a3b2e,
+  shoes: 0x59341e,
+  apron: true,
+  apronColor: 0x8e5e3c,
+  scaleY: 0.98,
+  scaleXZ: 0.97,
+  glasses: true,
+  blush: 0xe68d7d,
+};
+
 export const CUSTOMER_STYLES: CharacterStyle[] = [
   {
     skin: 0xf2bfa0,

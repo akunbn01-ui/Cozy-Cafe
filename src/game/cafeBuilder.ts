@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import type { CafeMaterials } from './materials';
 import { buildPlateMesh, buildSteakMesh } from './characters';
-import { INITIAL_SEATS, ROOM_BOUNDS, TABLES, type StationData } from './types';
+import {
+  EAST_WING_SEATS,
+  EAST_WING_TABLES,
+  INITIAL_SEATS,
+  PATIO_SEATS,
+  PATIO_TABLES,
+  ROOM_BOUNDS,
+  TABLES,
+  type DecorId,
+  type StationData,
+} from './types';
 
 export interface StationVisual {
   stationId: string;
@@ -28,6 +38,11 @@ export interface BuiltCafe {
   doorRight: THREE.Group;
   lampBulbs: THREE.Mesh[];
   tablePlateAnchors: Map<string, THREE.Group>;
+  decorGroups: Map<DecorId, THREE.Group>;
+  patioGroup: THREE.Group;
+  eastWingGroup: THREE.Group;
+  eastDefaultWallGroup: THREE.Group;
+  eastBlockedTreesGroup: THREE.Group;
   disposables: THREE.BufferGeometry[];
 }
 
@@ -680,24 +695,36 @@ export function buildCozyCafe(
   // Stone patio terrace right outside cafe entrance (top at -0.04, strictly below foundation slab -0.02)
   addBox(group, 17.5, 0.12, 5.0, 0, -0.1, 7.6, mats.outdoorStone, false, true);
   // Sidewalk leading up to entrance door (top at -0.06, strictly below patio -0.04)
-  addBox(group, 3.0, 0.08, 10.0, ROOM_BOUNDS.doorX, -0.1, 10.6, mats.outdoorStone, false, true);
+  addBox(group, 3.0, 0.08, 4.0, ROOM_BOUNDS.doorX, -0.1, 9.6, mats.outdoorStone, false, true);
 
-  // Lush courtyard trees flanking the cafe exterior
+  // Lush courtyard trees flanking the cafe exterior (arranged cleanly around neighborhood buildings)
   const treeCoords: Array<[number, number, number]> = [
-    [-10.2, -3.5, 1.25],
-    [-9.8, 3.8, 1.05],
-    [-4.2, -9.2, 1.3],
-    [2.6, -9.5, 1.15],
-    [9.8, -5.2, 1.2],
-    [10.2, 2.5, 1.0],
-    [-7.8, 9.6, 0.9],
-    [8.2, 9.4, 0.95],
+    [-10.2, -4.2, 1.15],
+    [-9.8, 4.6, 1.0],
+    [-3.7, -8.3, 0.78],
+    [4.4, -8.3, 0.78],
+    [-8.4, 8.6, 0.85],
+    [12.2, 7.9, 0.84],
+    [13.4, -4.8, 1.12],
+    [13.2, 4.2, 0.96],
   ];
   for (const [tx, tz, ts] of treeCoords) {
     const t = buildOutdoorTree(mats, ts);
     t.position.set(tx, -0.11, tz);
     group.add(t);
   }
+
+  // Trees near east side wall (hidden cleanly when East Wing expands into x = 7..11)
+  const eastBlockedTreesGroup = new THREE.Group();
+  for (const [tx, tz, ts] of [
+    [9.8, -5.2, 1.05],
+    [10.2, 2.5, 0.95],
+  ] as const) {
+    const t = buildOutdoorTree(mats, ts);
+    t.position.set(tx, -0.11, tz);
+    eastBlockedTreesGroup.add(t);
+  }
+  group.add(eastBlockedTreesGroup);
 
   // ── 2. Cafe Floor (Dining Warm Oak + Tiled Kitchen Zone) ──
   // Architectural slab foundation sitting strictly BELOW y = 0 (top at -0.02 -> ZERO z-fighting!)
@@ -759,9 +786,26 @@ export function buildCozyCafe(
   addBox(group, 0.14, 0.1, 10.76, -6.93, 1.16, 0, mats.woodOak, false, true);
   addBox(group, 0.36, 0.24, 11.46, -7.1, wallH + 0.04, 0, mats.woodDark, true, false);
 
-  // Front-East Wall (X = +7.0) cutaway low wall so isometric view is NEVER blocked
-  addBox(group, wallT, 0.78, 11.4, 7.12, 0.39, 0, mats.wallCream, true, true);
-  addBox(group, 0.36, 0.1, 11.48, 7.1, 0.8, 0, mats.woodOak, true, true);
+  // Front-East Wall (X = +7.0) cutaway low wall + right corners (hidden when East Wing expands!)
+  const eastDefaultWallGroup = new THREE.Group();
+  addBox(eastDefaultWallGroup, wallT, 0.78, 11.4, 7.12, 0.39, 0, mats.wallCream, true, true);
+  addBox(eastDefaultWallGroup, 0.36, 0.1, 11.48, 7.1, 0.8, 0, mats.woodOak, true, true);
+  for (const [px, pz] of [
+    [7.1, -5.6],
+    [7.1, 5.6],
+  ]) {
+    addBox(
+      eastDefaultWallGroup,
+      0.44,
+      pz < 0 ? wallH + 0.16 : 1.02,
+      0.44,
+      px,
+      pz < 0 ? (wallH + 0.16) / 2 : 0.51,
+      pz,
+      mats.woodDark,
+    );
+  }
+  group.add(eastDefaultWallGroup);
 
   // Front-South Wall (Z = +5.5) cutaway low wall with gap for entrance door!
   const doorHalfW = 0.95;
@@ -818,12 +862,10 @@ export function buildCozyCafe(
     true,
   );
 
-  // Corner wooden structural pillars
+  // Left corner structural pillars (always visible)
   for (const [px, pz] of [
     [-7.1, -5.6],
-    [7.1, -5.6],
     [-7.1, 5.6],
-    [7.1, 5.6],
   ]) {
     addBox(group, 0.44, pz < 0 ? wallH + 0.16 : 1.02, 0.44, px, pz < 0 ? (wallH + 0.16) / 2 : 0.51, pz, mats.woodDark);
   }
@@ -993,6 +1035,285 @@ export function buildCozyCafe(
     group.add(p);
   }
 
+  // ── 9. Customizable Toggleable 3D Decor Groups ──
+  const decorGroups = new Map<DecorId, THREE.Group>();
+
+  // 9a. Warm Fairy String Lights along the back wall above the kitchen & window
+  const stringLights = new THREE.Group();
+  const cordPts: THREE.Vector3[] = [];
+  const swags = 3;
+  const startX = -6.6;
+  const endX = 6.6;
+  const span = (endX - startX) / swags;
+  for (let s = 0; s < swags; s++) {
+    const sx = startX + s * span;
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const lx = sx + t * span;
+      const sag = Math.sin(t * Math.PI) * 0.32;
+      const ly = 3.86 - sag;
+      cordPts.push(new THREE.Vector3(lx, ly, -5.36));
+      if (i > 0 && i < 10 && i % 2 === 0) {
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), mats.lampBulb);
+        bulb.position.set(lx, ly - 0.08, -5.34);
+        stringLights.add(bulb);
+      }
+    }
+  }
+  const cordGeo = new THREE.TubeGeometry(
+    new THREE.CatmullRomCurve3(cordPts),
+    42,
+    0.016,
+    5,
+    false,
+  );
+  const cordMesh = new THREE.Mesh(cordGeo, mats.steelDark);
+  stringLights.add(cordMesh);
+  disposables.push(cordGeo);
+  stringLights.visible = false;
+  group.add(stringLights);
+  decorGroups.set('string_lights', stringLights);
+
+  // 9b. Wooden Sidewalk A-Frame Menu Board outside cafe entrance (clear of walkway!)
+  const sidewalkSign = new THREE.Group();
+  sidewalkSign.position.set(4.15, -0.04, 6.45);
+  sidewalkSign.rotation.y = -0.32;
+  const frontLeaf = new THREE.Group();
+  frontLeaf.rotation.x = -0.18;
+  addBox(frontLeaf, 0.88, 1.18, 0.06, 0, 0.59, 0.14, mats.woodOak, true, true);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 1.02), mats.sidewalkBoard);
+  face.position.set(0, 0.59, 0.175);
+  frontLeaf.add(face);
+  sidewalkSign.add(frontLeaf);
+  const backLeaf = new THREE.Group();
+  backLeaf.rotation.x = 0.18;
+  addBox(backLeaf, 0.88, 1.18, 0.06, 0, 0.59, -0.14, mats.woodOak, true, true);
+  sidewalkSign.add(backLeaf);
+  sidewalkSign.visible = false;
+  group.add(sidewalkSign);
+  decorGroups.set('menu_board_extra', sidewalkSign);
+
+  // 9c. Blooming Window Flower Boxes mounted cleanly under Back & West windows
+  const makeFlowerBox = (len: number) => {
+    const fb = new THREE.Group();
+    addBox(fb, len, 0.24, 0.3, 0, 0, 0, mats.terracotta, true, true);
+    addBox(fb, len - 0.08, 0.06, 0.22, 0, 0.12, 0, mats.woodDark, false, true);
+    const bushCount = Math.max(4, Math.floor(len / 0.34));
+    for (let i = 0; i < bushCount; i++) {
+      const bx = -len / 2 + 0.22 + (i / (bushCount - 1)) * (len - 0.44);
+      const leaf = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.14, 0),
+        i % 2 === 0 ? mats.leafBright : mats.leafDeep,
+      );
+      leaf.position.set(bx, 0.2, (i % 2 === 0 ? 1 : -1) * 0.02);
+      fb.add(leaf);
+      const bloom = new THREE.Mesh(
+        new THREE.SphereGeometry(0.068, 7, 6),
+        i % 3 === 0 ? mats.fabricButter : mats.fabricCoral,
+      );
+      bloom.position.set(bx + (i % 2 === 0 ? 0.04 : -0.04), 0.31, 0.04);
+      fb.add(bloom);
+    }
+    return fb;
+  };
+  const flowerBoxes = new THREE.Group();
+  const backBox = makeFlowerBox(2.25);
+  backBox.position.set(3.8, 1.56, -5.24);
+  flowerBoxes.add(backBox);
+  const westBox = makeFlowerBox(2.8);
+  westBox.rotation.y = Math.PI / 2;
+  westBox.position.set(-6.76, 1.54, 2.15);
+  flowerBoxes.add(westBox);
+  flowerBoxes.visible = false;
+  group.add(flowerBoxes);
+  decorGroups.set('flower_boxes', flowerBoxes);
+
+  // 9d. Glowing Warm "OPEN" Sign mounted cleanly beside Back Window
+  const neonOpen = new THREE.Group();
+  neonOpen.position.set(5.85, 2.75, -5.42);
+  addBox(neonOpen, 1.12, 0.62, 0.09, 0, 0, 0, mats.woodDark, true, false);
+  const neonFace = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.5), mats.neonOpenSign);
+  neonFace.position.set(0, 0, 0.052);
+  neonOpen.add(neonFace);
+  neonOpen.visible = false;
+  group.add(neonOpen);
+  decorGroups.set('neon_open_sign', neonOpen);
+
+  // ── 10. Expansion Tier 1: Sunny Outdoor Patio Terrace (+2 Patio Tables, +4 Seats) ──
+  const patioGroup = new THREE.Group();
+  patioGroup.visible = false;
+
+  // Raised timber deck platform outside front wall (top at -0.025, flush & clean)
+  addBox(patioGroup, 13.1, 0.05, 3.6, 0.0, -0.05, 7.6, mats.woodLight, false, true);
+  // Subtle deck trim border
+  addBox(patioGroup, 13.3, 0.04, 3.8, 0.0, -0.06, 7.6, mats.woodDark, false, true);
+
+  // Low timber & planter railing around patio (gap cleanly open at entrance doorX = 1.85)
+  addBox(patioGroup, 0.16, 0.56, 3.6, -6.5, 0.26, 7.6, mats.woodOak, true, true);
+  addBox(patioGroup, 0.16, 0.56, 3.6, 6.5, 0.26, 7.6, mats.woodOak, true, true);
+  // South front rail left & right of walkway
+  const patioLeftRailW = (ROOM_BOUNDS.doorX - 1.08) - (-6.5);
+  addBox(
+    patioGroup,
+    patioLeftRailW,
+    0.56,
+    0.16,
+    -6.5 + patioLeftRailW / 2,
+    0.26,
+    9.32,
+    mats.woodOak,
+    true,
+    true,
+  );
+  const patioRightRailStart = ROOM_BOUNDS.doorX + 1.08;
+  const patioRightRailW = 6.5 - patioRightRailStart;
+  addBox(
+    patioGroup,
+    patioRightRailW,
+    0.56,
+    0.16,
+    patioRightRailStart + patioRightRailW / 2,
+    0.26,
+    9.32,
+    mats.woodOak,
+    true,
+    true,
+  );
+
+  // Cozy patio lantern posts & corner planters
+  for (const [px, pz] of [
+    [-6.45, 9.25],
+    [0.72, 9.25],
+    [2.98, 9.25],
+    [6.45, 9.25],
+  ] as const) {
+    addBox(patioGroup, 0.22, 1.55, 0.22, px, 0.76, pz, mats.woodDark);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), mats.lampBulb);
+    bulb.position.set(px, 1.62, pz);
+    patioGroup.add(bulb);
+  }
+  const patioPlant = buildPottedPlant(mats, 0.92);
+  patioPlant.position.set(5.75, -0.02, 8.55);
+  patioGroup.add(patioPlant);
+
+  // Patio dining tables & chairs (Tables 5 & 6)
+  PATIO_TABLES.forEach((t, idx) => {
+    const tableMesh = buildDiningTable(
+      mats,
+      idx % 2 === 0 ? mats.fabricButter : mats.fabricCoral,
+      t.width,
+      t.depth,
+    );
+    tableMesh.position.set(t.x, -0.02, t.z);
+    patioGroup.add(tableMesh);
+  });
+
+  PATIO_SEATS.forEach((seat, idx) => {
+    const cushionMat = idx < 2 ? mats.fabricButter : mats.fabricCoral;
+    const chair = buildChair(mats, cushionMat);
+    chair.position.set(seat.seatX, -0.02, seat.seatZ);
+    chair.rotation.y = Math.atan2(seat.faceX, seat.faceZ);
+    patioGroup.add(chair);
+
+    const anchor = new THREE.Group();
+    anchor.position.set(seat.plateX, 0.795, seat.plateZ);
+    patioGroup.add(anchor);
+    tablePlateAnchors.set(seat.id, anchor);
+  });
+
+  group.add(patioGroup);
+
+  // ── 11. Expansion Tier 2: Spacious East Dining Wing (+2 Indoor Tables, +4 Seats) ──
+  const eastWingGroup = new THREE.Group();
+  eastWingGroup.visible = false;
+
+  // Extended slab & oak floor (X = 7.0 .. 11.0) with 1:1 UV continuity across X = 7.0
+  addBox(eastWingGroup, 4.1, 0.24, 11.5, 9.0, -0.14, 0, mats.woodDark, false, true);
+  const wingFloorGeo = new THREE.PlaneGeometry(4.0, 11.0);
+  const wingUv = wingFloorGeo.attributes.uv;
+  for (let i = 0; i < wingUv.count; i++) {
+    wingUv.setX(i, 1.0 + wingUv.getX(i) * (4.0 / 14.0));
+  }
+  wingUv.needsUpdate = true;
+  disposables.push(wingFloorGeo);
+  const wingFloor = new THREE.Mesh(wingFloorGeo, mats.floorWood);
+  wingFloor.rotation.x = -Math.PI / 2;
+  wingFloor.position.set(9.0, 0.0, 0);
+  wingFloor.receiveShadow = true;
+  eastWingGroup.add(wingFloor);
+
+  // Extended Back-North Wall (X = 7.0 .. 11.1)
+  addBox(eastWingGroup, 4.05, wallH, wallT, 9.05, wallH / 2, -5.62, mats.wallCream, true, true);
+  addBox(eastWingGroup, 3.8, 1.15, 0.08, 8.95, 0.58, -5.45, mats.wallWainscot, false, true);
+  addBox(eastWingGroup, 3.8, 0.1, 0.14, 8.95, 1.16, -5.43, mats.woodOak, false, true);
+  addBox(eastWingGroup, 4.1, 0.24, 0.36, 9.05, wallH + 0.04, -5.6, mats.woodDark, true, false);
+
+  // Framed sunny window on East Wing back wall
+  const eastBackWin = buildFramedWindow(2.2, 1.85, mats);
+  eastBackWin.position.set(8.85, 2.65, -5.42);
+  eastWingGroup.add(eastBackWin);
+
+  // Extended Front-South cutaway wall (X = 7.26 .. 11.1)
+  addBox(eastWingGroup, 3.84, 0.78, wallT, 9.18, 0.39, 5.62, mats.wallCream, true, true);
+  addBox(eastWingGroup, 3.88, 0.1, 0.36, 9.18, 0.8, 5.62, mats.woodOak, true, true);
+
+  // Shifted Front-East cutaway wall at X = 10.97 + corner pillars
+  addBox(eastWingGroup, wallT, 0.78, 11.4, 10.97, 0.39, 0, mats.wallCream, true, true);
+  addBox(eastWingGroup, 0.36, 0.1, 11.48, 10.95, 0.8, 0, mats.woodOak, true, true);
+  for (const [px, pz] of [
+    [10.95, -5.6],
+    [10.95, 5.6],
+  ]) {
+    addBox(
+      eastWingGroup,
+      0.44,
+      pz < 0 ? wallH + 0.16 : 1.02,
+      0.44,
+      px,
+      pz < 0 ? (wallH + 0.16) / 2 : 0.51,
+      pz,
+      mats.woodDark,
+    );
+  }
+
+  // Cozy SE Wing potted plant & woven accent rug
+  const wingPlant = buildPottedPlant(mats, 1.05);
+  wingPlant.position.set(9.85, 0, 4.45);
+  eastWingGroup.add(wingPlant);
+
+  const wingRug = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 6.2), mats.rugWoven);
+  wingRug.rotation.x = -Math.PI / 2;
+  wingRug.position.set(8.65, 0.028, 0.75);
+  wingRug.receiveShadow = true;
+  eastWingGroup.add(wingRug);
+
+  // East Wing Tables 7 & 8 + chairs + anchors
+  EAST_WING_TABLES.forEach((t, idx) => {
+    const tableMesh = buildDiningTable(
+      mats,
+      idx % 2 === 0 ? mats.fabricSky : mats.fabricSage,
+      t.width,
+      t.depth,
+    );
+    tableMesh.position.set(t.x, 0, t.z);
+    eastWingGroup.add(tableMesh);
+  });
+
+  EAST_WING_SEATS.forEach((seat, idx) => {
+    const cushionMat = idx < 2 ? mats.fabricSky : mats.fabricSage;
+    const chair = buildChair(mats, cushionMat);
+    chair.position.set(seat.seatX, 0, seat.seatZ);
+    chair.rotation.y = Math.atan2(seat.faceX, seat.faceZ);
+    eastWingGroup.add(chair);
+
+    const anchor = new THREE.Group();
+    anchor.position.set(seat.plateX, 0.815, seat.plateZ);
+    eastWingGroup.add(anchor);
+    tablePlateAnchors.set(seat.id, anchor);
+  });
+
+  group.add(eastWingGroup);
+
   return {
     group,
     stationVisuals,
@@ -1000,6 +1321,11 @@ export function buildCozyCafe(
     doorRight,
     lampBulbs,
     tablePlateAnchors,
+    decorGroups,
+    patioGroup,
+    eastWingGroup,
+    eastDefaultWallGroup,
+    eastBlockedTreesGroup,
     disposables,
   };
 }
